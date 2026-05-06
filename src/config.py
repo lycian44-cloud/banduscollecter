@@ -104,8 +104,13 @@ class AppConfig:
 
 def get_config_warnings(config: AppConfig) -> list[str]:
     warnings: list[str] = []
-    if not config.access_token and (not config.email or not config.password):
-        warnings.append("BAND_ACCESS_TOKEN 또는 BAND_EMAIL/BAND_PASSWORD 중 하나는 설정해야 수집이 가능합니다.")
+    has_saved_session = bool(config.session_state_path and config.session_state_path.exists())
+    has_email_password = bool(config.email and config.password)
+    if not config.access_token and not has_saved_session and not has_email_password:
+        warnings.append(
+            "BAND_ACCESS_TOKEN 또는 저장된 세션(BAND_SESSION_STATE_PATH) 또는 BAND_EMAIL/BAND_PASSWORD 중 하나는 필요합니다. "
+            "배포 환경에서는 '수동 로그인 → 세션 저장' 경로를 권장합니다."
+        )
     if config.band_id in {"test-band", "your_band_id"}:
         warnings.append("BAND_ID가 예시값입니다. 실제 밴드 ID로 바꿔주세요.")
     if config.email and "@" not in config.email and not config.session_state_path.exists():

@@ -59,6 +59,10 @@ def _require_dashboard_auth(request: Request) -> None:
         if auth != f"Bearer {secret}":
             raise HTTPException(401, "Unauthorized")
 
+def _dashboard_allow_env_write() -> bool:
+    """대시보드에서 .env를 수정하는 기능은 기본 OFF(배포 안전)."""
+    return (os.getenv("DASHBOARD_ALLOW_ENV_WRITE") or "").strip().lower() in {"1", "true", "yes", "y", "on"}
+
 
 def _run_job(overrides: dict[str, str]) -> None:
     global _active
@@ -225,9 +229,19 @@ def create_app() -> FastAPI:
                 updates[key] = str(body[key]).strip()
         if not updates:
             raise HTTPException(400, "TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID 또는 TELEGRAM_NOTIFY 중 하나 이상 필요")
-        merge_env_file(default_dotenv_path(), updates)
+        # Always apply to current process env (so run without restart works).
         apply_updates_to_environ(updates)
-        return {"status": "saved", "keys": list(updates.keys())}
+
+        # Persisting secrets to .env is opt-in and must be protected by DASHBOARD_SECRET.
+        persisted = False
+        if _dashboard_allow_env_write():
+            secret = (os.getenv("DASHBOARD_SECRET") or "").strip()
+            if not secret:
+                raise HTTPException(403, "DASHBOARD_ALLOW_ENV_WRITE requires DASHBOARD_SECRET to be set")
+            merge_env_file(default_dotenv_path(), updates)
+            persisted = True
+
+        return {"status": "saved", "keys": list(updates.keys()), "persisted": persisted}
 
     @app.post("/api/settings/telegram/test")
     @app.post("/api/settings/telegram/test/")

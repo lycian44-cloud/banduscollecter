@@ -1496,6 +1496,23 @@ class BrowserAutomationClient:
         try:
             detail_page.goto(post_url, wait_until="domcontentloaded", timeout=12000)
             detail_page.wait_for_timeout(1000)
+
+            # Guard: ensure we actually landed on the requested post detail page.
+            # Deleted/private posts can redirect to the band feed (latest post), which would
+            # incorrectly attach newest content to the missing post_id.
+            expected_match = re.search(r"/band/(\d+)/post/(\d+)", urlparse(post_url).path)
+            expected_post_id = expected_match.group(2) if expected_match else ""
+            landed = (detail_page.url or "").strip()
+            landed_match = re.search(r"/band/(\d+)/post/(\d+)", urlparse(landed).path)
+            if not landed_match or landed_match.group(1) != band_id:
+                raise RuntimeError(f"post detail redirect/mismatch: expected band={band_id} url={post_url} landed={landed}")
+            if expected_post_id and landed_match.group(2) != expected_post_id:
+                raise RuntimeError(
+                    f"post detail redirect/mismatch: expected post={expected_post_id} url={post_url} landed={landed}"
+                )
+            if re.search(r"/band/\d+/post/?$", urlparse(landed).path.rstrip("/")):
+                raise RuntimeError(f"post detail redirect to feed: expected post={expected_post_id} landed={landed}")
+
             root = detail_page.locator("body")
             post_id_match = re.search(r"/post/(\d+)", post_url)
             post_id = post_id_match.group(1) if post_id_match else f"browser_{index}"

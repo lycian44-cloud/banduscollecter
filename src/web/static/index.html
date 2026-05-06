@@ -230,7 +230,7 @@
       </details>
       <fieldset>
         <legend>텔레그램 알림 (선택)</legend>
-        <p class="hint">봇 토큰·채팅 ID는 BotFather·@userinfobot 등으로 확인. 저장 시 프로젝트 루트 <code>.env</code>에 병합됩니다. <code>DASHBOARD_SECRET</code>이 있으면 Bearer 필요.</p>
+        <p class="hint">봇 토큰·채팅 ID는 BotFather·@userinfobot 등으로 확인. 기본은 <strong>프로세스에만 적용</strong>(재시작 시 초기화)되며, 서버에서 <code>DASHBOARD_ALLOW_ENV_WRITE=true</code>를 켠 경우에만 프로젝트 루트 <code>.env</code>로 영구 저장됩니다. 저장을 켤 때는 <code>DASHBOARD_SECRET</code> 보호를 권장합니다.</p>
         <div class="field-head">
           <label for="TELEGRAM_BOT_TOKEN">TELEGRAM_BOT_TOKEN</label>
           <button type="button" class="help-btn" data-help="telegram_token" aria-label="봇 토큰 설명">?</button>
@@ -251,7 +251,7 @@
           <option value="off">off</option>
         </select>
         <div class="btn-row" style="margin-top:0.75rem">
-          <button type="button" id="saveTelegramBtn">텔레그램 설정을 .env에 저장</button>
+          <button type="button" id="saveTelegramBtn">텔레그램 설정 저장</button>
           <button type="button" id="testTelegramBtn">테스트 메시지 전송</button>
         </div>
       </fieldset>
@@ -351,8 +351,14 @@
           statusEl.textContent = "저장 실패: " + r.status + " " + (j.detail || "");
           return;
         }
-        statusEl.textContent = "텔레그램 설정을 .env에 저장했습니다: " + (j.keys || []).join(", ");
-        appendLog("[텔레그램] .env 저장됨 " + JSON.stringify(j.keys || []));
+        const keys = (j.keys || []).join(", ");
+        if (j.persisted) {
+          statusEl.textContent = "텔레그램 설정을 .env에 저장했습니다: " + keys;
+          appendLog("[텔레그램] .env 저장됨 " + JSON.stringify(j.keys || []));
+        } else {
+          statusEl.textContent = "텔레그램 설정을 적용했습니다(영구 저장은 서버 설정 필요): " + keys;
+          appendLog("[텔레그램] 적용됨(비영구) " + JSON.stringify(j.keys || []));
+        }
       } catch (e) {
         statusEl.textContent = "네트워크 오류: " + e;
       }
