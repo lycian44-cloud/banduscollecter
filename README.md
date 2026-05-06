@@ -3,6 +3,10 @@
 지정 기간 내 네이버 Band 게시글을 수집해 엑셀 파일로 저장합니다.
 필터 조건은 `작성자 + 키워드` 조합을 사용하며, 사진 로컬 다운로드 경로와 댓글도 함께 정리합니다.
 
+- **버전**: `v0.1`
+- **Release**: `https://github.com/lycian44-cloud/banduscollecter/releases/tag/v0.1`
+- **변경 이력**: `CHANGELOG.md`
+
 ## 1) 설치
 
 ```powershell
@@ -30,6 +34,7 @@ API 사용이 가능하면 `BAND_ACCESS_TOKEN`을 입력합니다.
 
 추가 안정화 옵션:
 - `BAND_SESSION_STATE_PATH`: 로그인 세션 쿠키 저장/재사용 경로
+- **보안 권장(배포/운영)**: `.env`에 `BAND_EMAIL`/`BAND_PASSWORD`를 저장하지 말고, **수동 로그인 → 세션 저장**(`BAND_SESSION_STATE_PATH`) 방식을 사용하세요.
 - `REQUEST_RETRY_COUNT`, `REQUEST_BACKOFF_SECONDS`: API 재시도 설정
 - `REQUEST_DELAY_SECONDS`: 요청 간 기본 지연(차단 완화)
 - `BAND_BROWSER_HEADLESS`: `true/false`
