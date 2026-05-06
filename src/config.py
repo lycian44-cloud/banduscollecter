@@ -246,8 +246,9 @@ def load_config(overrides: Mapping[str, str] | None = None) -> AppConfig:
         post_id_decrement_max_attempts = int(raw_decrement_max_attempts)
 
     if not raw_decrement_time_budget:
-        # Heuristic: 15 days -> ~570s. Clamp to 3~30 minutes.
-        post_id_decrement_time_budget_seconds = max(180, min(1800, 120 + days * 30))
+        # Heuristic: 15 days -> ~1020s. Clamp to 3~60 minutes.
+        # NOTE: Long ranges tend to require more time than scrolling-based collection; keep this generous to avoid premature stops.
+        post_id_decrement_time_budget_seconds = max(180, min(3600, 120 + days * 60))
     else:
         post_id_decrement_time_budget_seconds = int(raw_decrement_time_budget)
 

@@ -447,7 +447,8 @@
       const ed = new Date(e + "T00:00:00");
       const days = Math.max(1, Math.floor((ed - sd) / 86400000) + 1);
       const maxAttempts = Math.max(200, Math.min(5000, days * 40));
-      const timeBudget = Math.max(180, Math.min(1800, 120 + days * 30));
+      // Must match server-side auto defaults in src/config.py
+      const timeBudget = Math.max(180, Math.min(3600, 120 + days * 60));
       return { days, maxAttempts, timeBudget };
     }
 
