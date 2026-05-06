@@ -1,0 +1,8 @@
+python-dotenv
+requests
+pandas
+openpyxl
+playwright
+PyQt6
+fastapi
+uvicorn[standard]

@@ -1,0 +1,31 @@
+.env
+.env.*
+!.env.example
+
+# secrets/credentials
+*.pem
+*.p12
+credentials*.json
+*secret*
+
+# python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.python-version
+
+# virtualenv
+.venv/
+venv/
+
+# build artifacts
+dist/
+build/
+out/
+
+# runtime outputs
+output/
+*.log
+
