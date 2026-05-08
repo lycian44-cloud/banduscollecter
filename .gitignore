@@ -29,6 +29,7 @@ artifacts/
 %OUT%/
 .cache/
 assets/
+*.zip
 
 # runtime outputs
 output/
