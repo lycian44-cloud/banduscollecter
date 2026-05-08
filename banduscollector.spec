@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+# PyInstaller spec for Windows onedir build (PyQt6 + Playwright).
+#
+# Build:
+#   pyinstaller -y banduscollector.spec
+#
+# Output:
+#   dist/BandusCollector/BandusCollector.exe
+#   dist/BandusCollector/playwright-browsers/   (copied by build script)
+
+import sys
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_data_files
+
+
+# NOTE: PyInstaller exec() may not define __file__ for spec in some environments.
+# Build scripts run from repo root, so use cwd as the project root.
+ROOT = Path.cwd().resolve()
+
+hiddenimports = [
+    # dotenv loads at runtime
+    "dotenv",
+]
+
+datas = []
+datas += collect_data_files("playwright", include_py_files=False)
+
+block_cipher = None
+
+a = Analysis(
+    ["src/ui_app.py"],
+    pathex=[str(ROOT)],
+    binaries=[],
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    win_no_prefer_redirects=False,
+    win_private_assemblies=False,
+    cipher=block_cipher,
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    [],
+    name="BandusCollector",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    icon=str(ROOT / "assets" / "app_icon.ico"),
+    disable_windowed_traceback=False,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="BandusCollector",
+)
+

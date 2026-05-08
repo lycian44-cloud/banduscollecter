@@ -7,7 +7,19 @@ from pathlib import Path
 
 
 def default_dotenv_path() -> Path:
-    """`src/env_merge.py` 기준 리포지토리 루트의 `.env`."""
+    """기본 `.env` 경로.
+
+    - `BANDUS_PROJECT_ROOT`가 있으면 그 아래 `.env`를 우선 사용 (배포/패키징 런타임)
+    - 없으면 `src/env_merge.py` 기준 리포지토리 루트의 `.env`
+    """
+    import os
+
+    root = (os.getenv("BANDUS_PROJECT_ROOT") or "").strip()
+    if root:
+        try:
+            return (Path(root).expanduser().resolve() / ".env").resolve()
+        except OSError:
+            pass
     return Path(__file__).resolve().parent.parent / ".env"
 
 

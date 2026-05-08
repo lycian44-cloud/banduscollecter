@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import logging
-import hashlib
 import re
 from datetime import datetime
 from pathlib import Path
@@ -73,24 +72,27 @@ def _sanitize_filename_part(value: str, fallback: str = "unknown") -> str:
     return cleaned[:40] if cleaned else fallback
 
 
-def _build_filename(post, index: int, source_url: str) -> str:
-    if isinstance(post.created_at, datetime):
-        stamp = post.created_at.strftime("%Y%m%d_%H%M%S")
-    else:
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    author = _sanitize_filename_part(post.author_name, fallback="author")
-    digest = hashlib.md5(source_url.encode("utf-8")).hexdigest()[:10]  # noqa: S324
-    return f"{stamp}_{author}_{index}_{digest}{_guess_extension(source_url)}"
-
-
-def _build_post_dirname(post) -> str:
+def _post_image_name_parts(post) -> tuple[str, str, str, str]:
+    """폴더명·파일명 공통: post_id, YYYYMMDD_HHMMSS, 작성자, 학교명."""
     if isinstance(post.created_at, datetime):
         stamp = post.created_at.strftime("%Y%m%d_%H%M%S")
     else:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     author = _sanitize_filename_part(post.author_name, fallback="author")
     school = _extract_school_name(post.content)
-    return f"{stamp}_{author}_{school}"
+    pid = _sanitize_filename_part((post.post_id or "").strip(), fallback="unknown_post")
+    return pid, stamp, author, school
+
+
+def _build_filename(post, index: int, source_url: str) -> str:
+    pid, stamp, author, school = _post_image_name_parts(post)
+    ext = _guess_extension(source_url)
+    return f"{pid}_{stamp}_{author}_{school}_{index:02d}{ext}"
+
+
+def _build_post_dirname(post) -> str:
+    pid, stamp, author, school = _post_image_name_parts(post)
+    return f"{pid}_{stamp}_{author}_{school}"
 
 
 def _extract_school_name(content: str) -> str:
@@ -335,9 +337,6 @@ def _download_post_images_inner(
 
         base_dirname = _build_post_dirname(post)
         post_dir = image_root / base_dirname
-        if post_dir.exists():
-            post_id_suffix = _sanitize_filename_part(post.post_id, fallback="post")
-            post_dir = image_root / f"{base_dirname}_{post_id_suffix}"
         post_dir.mkdir(parents=True, exist_ok=True)
 
         referer = _referer_for_post(post, base_url)
@@ -349,6 +348,12 @@ def _download_post_images_inner(
             attachment.source_url = url
             filename = _build_filename(post, idx, url)
             path = post_dir / filename
+            if path.is_file() and path.stat().st_size > 0:
+                attachment.local_path = str(path.resolve())
+                attachment.download_status = "skipped"
+                log.debug("image download skip (already exists): post=%s path=%s", post.post_id, path.name)
+                continue
+
             cookie_h = _cookie_header_for_url(url, cookie_list)
             headers = dict(_build_image_headers(referer, url))
             if cookie_h:

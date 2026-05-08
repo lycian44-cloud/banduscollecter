@@ -24,6 +24,11 @@ venv/
 dist/
 build/
 out/
+artifacts/
+%OUT%
+%OUT%/
+.cache/
+assets/
 
 # runtime outputs
 output/

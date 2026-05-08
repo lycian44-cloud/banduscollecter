@@ -136,6 +136,9 @@ class BrowserAutomationClient:
         self._playwright = None
         self._browser = None
         self._context = None
+        # When post_id decrement recovers from a dead Playwright session, we swap the feed tab;
+        # fetch_posts uses this for gap-probe + safe close.
+        self._feed_page_for_cleanup = None
         # Use the pipeline/collector logger if provided so diagnostics land in run_log.txt.
         self._logger = logger or logging.getLogger(__name__)
         # Diagnostics for feed URL collection (used by pipeline summary/logs).
@@ -178,6 +181,7 @@ class BrowserAutomationClient:
             raise RuntimeError("safe_manual 모드에서는 수동 로그인 세션이 필요합니다. 먼저 python -m src.tools.manual_login 실행")
 
         posts: list[Post] = []
+        self._feed_page_for_cleanup = None
         self._init_runtime()
         page = self._context.new_page()
 
@@ -211,9 +215,10 @@ class BrowserAutomationClient:
 
         # Optional: post_id gap probe to reduce omissions when feed jumps.
         # Runs only for range collection so it stays bounded and purposeful.
+        probe_page = self._feed_page_for_cleanup or page
         if self.collect_until_range and self.range_start_date is not None and posts:
             try:
-                added = self._gap_probe_missing_posts(page, band_id, posts)
+                added = self._gap_probe_missing_posts(probe_page, band_id, posts)
                 if added:
                     posts.extend(added)
                     posts = self._deduplicate_posts(posts)
@@ -223,7 +228,13 @@ class BrowserAutomationClient:
 
         if self.request_delay_seconds:
             time.sleep(self.request_delay_seconds)
-        page.close()
+        for pg in (self._feed_page_for_cleanup, page):
+            if pg is not None:
+                try:
+                    pg.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        self._feed_page_for_cleanup = None
         # 브라우저 종료는 BandCollector / main / collect_pipeline에서
         # download_post_images 이후에 shutdown_browser()로 처리한다.
         return posts
@@ -473,6 +484,36 @@ class BrowserAutomationClient:
         self._playwright = None
 
     @staticmethod
+    def _is_browser_connection_error(exc: BaseException) -> bool:
+        msg = str(exc).lower()
+        needles = (
+            "connection closed",
+            "target closed",
+            "browser has been closed",
+            "browsercontext.new_page",
+            "econnreset",
+            "broken pipe",
+        )
+        return any(n in msg for n in needles)
+
+    def _recover_browser_session(self, band_id: str):
+        """Full Playwright restart after driver disconnect (long post_id decrement runs)."""
+        self._logger.warning("playwright: 세션/브라우저 재시작 (band=%s, driver 끊김 복구)", band_id)
+        self.shutdown()
+        self._init_runtime()
+        feed = self._context.new_page()
+        opened = self._try_open_posts(feed, band_id)
+        if not opened:
+            feed.goto(f"{self.base_url}/band/{band_id}/post", wait_until="domcontentloaded")
+            feed.wait_for_timeout(2000)
+        if self.session_state_path:
+            try:
+                self._save_session_state(self._context)
+            except Exception:  # noqa: BLE001
+                pass
+        return feed
+
+    @staticmethod
     def _deduplicate_posts(posts: list[Post]) -> list[Post]:
         uniq: list[Post] = []
         seen: set[str] = set()
@@ -623,11 +664,15 @@ class BrowserAutomationClient:
         oldest_seen: datetime | None = None
         prev_created_at: datetime | None = None
         saw_at_or_after_start = False
+        feed_page = page
+        # Long runs: allow several full browser restarts if the Chromium driver drops.
+        recover_remaining = max(5, min(12, max_attempts // 400 or 1))
 
         def _as_tz(dt: datetime) -> datetime:
             return dt.replace(tzinfo=tz) if dt.tzinfo is None else dt.astimezone(tz)
 
-        for step in range(max_attempts):
+        step = 0
+        while step < max_attempts:
             if time.time() - started_at > time_budget:
                 self.last_post_id_decrement_reason = "time_budget"
                 break
@@ -636,75 +681,91 @@ class BrowserAutomationClient:
             url = f"{self.base_url}/band/{band_id}/post/{candidate_id}"
             self.last_post_id_decrement_tried += 1
 
-            detail_page = page.context.new_page()
             try:
-                resp = detail_page.goto(url, wait_until="domcontentloaded", timeout=12000)
-                status = resp.status if resp is not None else None
-                if status == 404:
+                # Single tab per post (avoids double new_page + halves driver churn on long ranges).
+                post = self._build_post_from_detail_page(feed_page, url, band_id, candidate_id)
+            except Exception as exc:  # noqa: BLE001
+                if self._is_browser_connection_error(exc):
+                    self._logger.warning("post_id decrement: Playwright 연결 끊김 (%s), 복구 시도 남음=%s", exc, recover_remaining)
+                    self.last_post_id_decrement_tried -= 1
+                    if recover_remaining <= 0:
+                        self.last_post_id_decrement_reason = "playwright_disconnect"
+                        break
+                    recover_remaining -= 1
+                    try:
+                        feed_page = self._recover_browser_session(band_id)
+                        self._feed_page_for_cleanup = feed_page
+                    except Exception as rec_exc:  # noqa: BLE001
+                        self._logger.warning("post_id decrement: 브라우저 복구 실패: %s", rec_exc)
+                        self.last_post_id_decrement_reason = "playwright_recovery_failed"
+                        break
+                    continue
+
+                msg = str(exc).lower()
+                if "redirect" in msg or "mismatch" in msg or "feed" in msg:
                     self.last_post_id_decrement_not_found += 1
                     self.last_post_id_decrement_consecutive_fail += 1
                     if self.last_post_id_decrement_consecutive_fail >= max_consecutive_fail:
                         self.last_post_id_decrement_reason = "consecutive_fail"
                         break
+                    step += 1
                     continue
 
-                cur = (detail_page.url or "").lower()
-                if "auth.band.us" in cur or "/login" in cur:
+                if "auth" in msg or "login" in msg:
                     self.last_post_id_decrement_blocked += 1
                     self.last_post_id_decrement_consecutive_fail += 1
                     if self.last_post_id_decrement_consecutive_fail >= max_consecutive_fail:
                         self.last_post_id_decrement_reason = "consecutive_fail"
                         break
+                    step += 1
                     continue
 
-                # Parse using existing detail builder (uses a new page again), but keep it consistent.
-                post = self._build_post_from_detail_page(page, url, band_id, candidate_id)
-                self.last_post_id_decrement_success += 1
-                self.last_post_id_decrement_consecutive_fail = 0
-
-                if post.post_id and post.post_id in seen_ids:
-                    continue
-                if post.post_id:
-                    seen_ids.add(post.post_id)
-
-                if post.created_at is not None:
-                    ca = _as_tz(post.created_at)
-                    newest_seen = post.created_at if newest_seen is None or ca > _as_tz(newest_seen) else newest_seen
-                    oldest_seen = post.created_at if oldest_seen is None or ca < _as_tz(oldest_seen) else oldest_seen
-
-                    if ca >= start_dt:
-                        saw_at_or_after_start = True
-
-                    if prev_created_at is not None:
-                        prev_ca = _as_tz(prev_created_at)
-                        jumped = (prev_ca - ca) >= gap_stop_delta
-                        if saw_at_or_after_start and ca < start_dt and jumped:
-                            self.last_post_id_decrement_reason = "gap_stop"
-                            break
-
-                    if ca < hard_floor_dt:
-                        self.last_post_id_decrement_reason = "hard_floor"
-                        break
-
-                    prev_created_at = post.created_at
-
-                    if self._is_within_range(post.created_at):
-                        posts.append(post)
-                        self.last_post_id_decrement_in_range += 1
-
-                if self.request_delay_seconds:
-                    time.sleep(self.request_delay_seconds)
-            except Exception:  # noqa: BLE001
                 self.last_post_id_decrement_not_found += 1
                 self.last_post_id_decrement_consecutive_fail += 1
                 if self.last_post_id_decrement_consecutive_fail >= max_consecutive_fail:
                     self.last_post_id_decrement_reason = "consecutive_fail"
                     break
-            finally:
-                try:
-                    detail_page.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                step += 1
+                continue
+
+            self.last_post_id_decrement_success += 1
+            self.last_post_id_decrement_consecutive_fail = 0
+
+            if post.post_id and post.post_id in seen_ids:
+                step += 1
+                continue
+            if post.post_id:
+                seen_ids.add(post.post_id)
+
+            if post.created_at is not None:
+                ca = _as_tz(post.created_at)
+                newest_seen = post.created_at if newest_seen is None or ca > _as_tz(newest_seen) else newest_seen
+                oldest_seen = post.created_at if oldest_seen is None or ca < _as_tz(oldest_seen) else oldest_seen
+
+                if ca >= start_dt:
+                    saw_at_or_after_start = True
+
+                if prev_created_at is not None:
+                    prev_ca = _as_tz(prev_created_at)
+                    jumped = (prev_ca - ca) >= gap_stop_delta
+                    if saw_at_or_after_start and ca < start_dt and jumped:
+                        self.last_post_id_decrement_reason = "gap_stop"
+                        break
+
+                if ca < hard_floor_dt:
+                    self.last_post_id_decrement_reason = "hard_floor"
+                    break
+
+                prev_created_at = post.created_at
+
+                if self._is_within_range(post.created_at):
+                    posts.append(post)
+                    self.last_post_id_decrement_in_range += 1
+
+            if self.request_delay_seconds:
+                time.sleep(self.request_delay_seconds)
+
+            step += 1
 
         if not self.last_post_id_decrement_reason:
             self.last_post_id_decrement_reason = "max_attempts"

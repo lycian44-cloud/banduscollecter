@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import os
 import sys
 from datetime import datetime
@@ -8,6 +9,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from PyQt6.QtCore import QDate, QThread, pyqtSignal
+from PyQt6.QtCore import pyqtSlot
+from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -22,6 +25,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QPlainTextEdit,
     QSpinBox,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -29,6 +33,9 @@ from PyQt6.QtWidgets import (
 from src.collect_pipeline import run_collect
 from src.config import load_config
 from src.main import setup_logger
+from src.runtime_env import apply_runtime_env
+from src.session_login import run_login_session_interactive
+from src import __version__ as APP_VERSION
 
 
 class QtLogHandler(logging.Handler):
@@ -79,25 +86,176 @@ class CollectorWorker(QThread):
                 logging.getLogger("banduscollector").removeHandler(qt_handler)
 
 
+class LoginWorker(QThread):
+    log = pyqtSignal(str)
+    status = pyqtSignal(str)
+    finished = pyqtSignal(bool, str)
+
+    def __init__(self, config) -> None:  # config: AppConfig
+        super().__init__()
+        self.config = config
+        self._save_event = threading.Event()
+        self._cancel_event = threading.Event()
+
+    def request_save(self) -> None:
+        self._save_event.set()
+
+    def request_cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self) -> None:
+        try:
+            ok = run_login_session_interactive(
+                self.config,
+                lambda m: self.log.emit(str(m)),
+                self._save_event,
+                self._cancel_event,
+                detach_playwright_after_save=True,
+            )
+            if ok:
+                self.status.emit("로그인: 저장됨")
+                self.finished.emit(True, str(self.config.session_state_path))
+            else:
+                self.status.emit("로그인: 취소됨")
+                self.finished.emit(False, "")
+        except Exception as exc:  # noqa: BLE001
+            self.log.emit(f"[오류] {exc}")
+            self.status.emit("로그인: 오류")
+            self.finished.emit(False, "")
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         load_dotenv()
+        self._settings = QSettings("BandusCollector", "BandusCollector")
         self.worker: CollectorWorker | None = None
         self.last_report_path: str = ""
         self._init_ui()
         self._load_defaults()
 
+    def _help(self) -> dict[str, str]:
+        # 한 줄 요약 + 2~3줄 상세 (PyQt 전용)
+        return {
+            "BAND_ID": "수집할 밴드의 숫자 ID\n밴드 주소의 /band/숫자/ 부분과 같아야 합니다.\n로그인/수집 모두 이 값으로 대상 밴드를 확인합니다.",
+            "START_DATE": "수집 시작일(포함)\n이 날짜부터 작성된 게시글을 포함합니다.\n타임존은 TIMEZONE(기본 Asia/Seoul) 기준입니다.",
+            "END_DATE": "수집 종료일(포함)\n이 날짜까지 작성된 게시글을 포함합니다.\n‘종료일=최신’이면 서버가 오늘 날짜로 자동 계산합니다.",
+            "END_DATE_LATEST": "종료일을 오늘로 고정\n체크 시 END_DATE 입력이 비활성화되고 오늘로 계산됩니다.\n장기 수집 시 최신까지 자동 포함할 때 유용합니다.",
+            "KEYWORDS": "키워드 필터(선택)\n쉼표로 여러 개 입력합니다.\n비우면 작성자 필터만으로 수집됩니다.",
+            "AUTHORS": "작성자 필터(선택)\n쉼표로 여러 명 입력합니다.\n비우면 키워드 필터만으로 수집됩니다.",
+            "POST_ID_DECREMENT_COLLECT": "post_id 순차 감소 수집(권장)\n피드를 스크롤하지 않고 /post/{id}를 직접 열어 누락을 줄입니다.\n기간이 길수록 자동 최대시도/시간예산을 늘리는 것이 좋습니다.",
+            "POST_ID_DECREMENT_CONSECUTIVE_FAIL": "연속 실패 허용 횟수\n삭제/비공개/권한 문제로 연속 실패가 누적될 때 중단합니다.\n값이 너무 작으면 기간 도달 전에 멈출 수 있습니다.",
+            "POST_ID_DECREMENT_MAX_ATTEMPTS": "최대 시도 횟수\npost_id를 얼마나 내려가며 열어볼지 상한입니다.\n자동(기간 기반)을 끄면 이 값이 그대로 적용됩니다.",
+            "POST_ID_DECREMENT_TIME_BUDGET_SECONDS": "시간 예산(초)\npost_id 수집 단계에 허용할 최대 시간입니다.\n자동(기간 기반)을 끄면 이 값이 그대로 적용됩니다.",
+            "AUTO_LIMITS": "피드 상한 자동 계산(고급/호환)\n기간과 일 평균 게시글 수로 FEED_COLLECT_MAX_URLS/MAX_RECENT_POSTS를 자동 설정합니다.\npost_id 수집을 끈 경우에 의미가 큽니다.",
+            "AVG_POSTS_PER_DAY": "일 평균 게시글 수(자동 계산용)\n기간 길이에 따른 목표치 계산에 사용됩니다.\n보수적으로 잡으면 수집 시간이 줄고, 낮게 잡으면 누락 위험이 있습니다.",
+            "COLLECT_UNTIL_RANGE": "기간 내 최대한 모두 수집(피드 기반)\n피드 스크롤로 URL을 최대한 모은 뒤 상세 파싱합니다.\nBand 피드 자체가 건너뛰면 물리적 한계가 있습니다.",
+            "FEED_COLLECT_MAX_URLS": "피드에서 모을 URL 목표치\n기간 내 글이 많을 때 너무 작으면 누락이 생길 수 있습니다.\n자동 계산 ON이면 서버가 기간 기반으로 조정합니다.",
+            "MAX_RECENT_POSTS": "최근 게시글 캡(피드 기반)\n피드 수집이 너무 과거로 내려가지 않게 제한합니다.\n자동 계산 ON이면 서버가 함께 조정합니다.",
+            "BROWSER_COLLECT_MODE": "브라우저 수집 방식\nmodal/hybrid/list/manual 중 선택합니다.\npost_id 수집 ON일 때는 안정성을 위해 modal을 권장합니다.",
+            "SESSION_MODE": "브라우저 세션 유지 방식\nkeep_playwright_open: 이미지 다운로드까지 같은 세션 사용.\nclose_after_run: 실행 후 브라우저를 정리합니다.",
+            "LOGIN_OPEN": "로그인 브라우저 열기\n자동화 창을 열어 직접 로그인 후 밴드 게시 화면까지 이동합니다.\n준비가 되면 ‘세션 저장’을 누르세요.",
+            "LOGIN_SAVE": "세션 저장\n현재 로그인 상태 쿠키를 session_state.json으로 저장합니다.\n저장 후 수집 실행 시 이 세션을 재사용합니다.",
+            "LOGIN_CANCEL": "로그인 취소\n세션 저장 없이 로그인 도우미를 종료합니다.\n브라우저는 상황에 따라 직접 닫아주세요.",
+        }
+
+    def _label_with_help(self, key: str, title: str) -> QWidget:
+        w = QWidget()
+        row = QHBoxLayout(w)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        lab = QLabel(title)
+        btn = QPushButton("?")
+        btn.setFixedSize(22, 22)
+        btn.setObjectName("HelpButton")
+        help_text = self._help().get(key, "")
+
+        def show_help() -> None:
+            if not help_text:
+                return
+            QToolTip.showText(btn.mapToGlobal(btn.rect().bottomRight()), help_text, btn)
+
+        btn.clicked.connect(show_help)
+        row.addWidget(lab)
+        row.addWidget(btn)
+        row.addStretch(1)
+        return w
+
+    def _apply_theme(self, theme: str) -> None:
+        theme = theme if theme in {"light", "dark"} else "light"
+        self._settings.setValue("theme", theme)
+
+        accent = "#00C73C"  # Band 느낌의 그린 포인트(근사값)
+        if theme == "dark":
+            bg = "#121416"
+            panel = "#1A1D20"
+            text = "#E6E6E6"
+            border = "#2A2E33"
+        else:
+            bg = "#F6F7F9"
+            panel = "#FFFFFF"
+            text = "#222222"
+            border = "#D7DDE3"
+
+        qss = f"""
+        QWidget {{
+          background: {bg};
+          color: {text};
+          font-size: 10.5pt;
+        }}
+        QLineEdit, QDateEdit, QSpinBox, QPlainTextEdit, QComboBox {{
+          background: {panel};
+          border: 1px solid {border};
+          border-radius: 6px;
+          padding: 6px;
+        }}
+        QLineEdit:focus, QDateEdit:focus, QSpinBox:focus, QPlainTextEdit:focus, QComboBox:focus {{
+          border: 2px solid {accent};
+        }}
+        QPushButton {{
+          background: {panel};
+          border: 1px solid {border};
+          border-radius: 8px;
+          padding: 6px 10px;
+        }}
+        QPushButton:hover {{
+          border: 1px solid {accent};
+        }}
+        QPushButton:pressed {{
+          background: rgba(0, 199, 60, 0.12);
+        }}
+        QPushButton#HelpButton {{
+          border-radius: 11px;
+          padding: 0px;
+          font-weight: bold;
+        }}
+        QPushButton:disabled {{
+          color: rgba(127,127,127,0.8);
+        }}
+        """
+        QApplication.instance().setStyleSheet(qss)  # type: ignore[union-attr]
+
     def _init_ui(self) -> None:
-        self.setWindowTitle("Band 수집기 (PyQt6)")
+        self.setWindowTitle(f"네이버밴드 게시글 수집기 v{APP_VERSION}")
+        self._apply_window_icon()
         self.resize(920, 700)
 
         root = QWidget()
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
 
+        # Theme selector
+        theme_row = QHBoxLayout()
+        self.theme_dark_checkbox = QCheckBox("다크 테마")
+        theme_row.addWidget(self.theme_dark_checkbox)
+        theme_row.addStretch(1)
+        layout.addLayout(theme_row)
+
         form = QFormLayout()
-        self.band_id_edit = QLineEdit()
+        self.band_id_combo = QComboBox()
+        self.band_id_combo.setEditable(True)
+        self.band_id_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.band_id_combo.setPlaceholderText("예: 61114822 (Ace대청보안)")
         self.start_date_edit = QDateEdit(calendarPopup=True)
         self.end_date_edit = QDateEdit(calendarPopup=True)
         self.start_date_edit.setDisplayFormat("yyyy-MM-dd")
@@ -154,27 +312,45 @@ class MainWindow(QMainWindow):
         self.session_mode_combo = QComboBox()
         self.session_mode_combo.addItems(["keep_playwright_open", "close_after_run"])
 
-        form.addRow("BAND_ID", self.band_id_edit)
-        form.addRow("START_DATE", self.start_date_edit)
-        form.addRow("END_DATE", self.end_date_edit)
+        form.addRow(self._label_with_help("BAND_ID", "BAND_ID"), self.band_id_combo)
+        form.addRow(self._label_with_help("START_DATE", "START_DATE"), self.start_date_edit)
+        form.addRow(self._label_with_help("END_DATE", "END_DATE"), self.end_date_edit)
         form.addRow("", self.end_date_latest_checkbox)
-        form.addRow("KEYWORDS(쉼표)", self.keywords_edit)
-        form.addRow("AUTHORS(쉼표)", self.authors_edit)
+        form.addRow(self._label_with_help("KEYWORDS", "KEYWORDS(쉼표)"), self.keywords_edit)
+        form.addRow(self._label_with_help("AUTHORS", "AUTHORS(쉼표)"), self.authors_edit)
         form.addRow("", self.post_id_decrement_checkbox)
-        form.addRow("POST_ID_DECREMENT_CONSECUTIVE_FAIL", self.dec_fail_spin)
+        form.addRow(self._label_with_help("POST_ID_DECREMENT_CONSECUTIVE_FAIL", "POST_ID_DECREMENT_CONSECUTIVE_FAIL"), self.dec_fail_spin)
         form.addRow("", self.dec_max_auto)
-        form.addRow("POST_ID_DECREMENT_MAX_ATTEMPTS", self.dec_max_spin)
+        form.addRow(self._label_with_help("POST_ID_DECREMENT_MAX_ATTEMPTS", "POST_ID_DECREMENT_MAX_ATTEMPTS"), self.dec_max_spin)
         form.addRow("", self.dec_time_auto)
-        form.addRow("POST_ID_DECREMENT_TIME_BUDGET_SECONDS", self.dec_time_spin)
+        form.addRow(self._label_with_help("POST_ID_DECREMENT_TIME_BUDGET_SECONDS", "POST_ID_DECREMENT_TIME_BUDGET_SECONDS"), self.dec_time_spin)
 
         form.addRow("", self.auto_limits_checkbox)
-        form.addRow("AVG_POSTS_PER_DAY", self.avg_posts_spin)
+        form.addRow(self._label_with_help("AVG_POSTS_PER_DAY", "AVG_POSTS_PER_DAY"), self.avg_posts_spin)
         form.addRow("", self.collect_until_checkbox)
-        form.addRow(self.max_posts_label, self.max_posts_spin)
-        form.addRow(self.max_recent_label, self.max_recent_spin)
-        form.addRow("BROWSER_COLLECT_MODE", self.collect_mode_combo)
-        form.addRow("SESSION_MODE", self.session_mode_combo)
+        form.addRow(self._label_with_help("FEED_COLLECT_MAX_URLS", self.max_posts_label.text()), self.max_posts_spin)
+        form.addRow(self._label_with_help("MAX_RECENT_POSTS", self.max_recent_label.text()), self.max_recent_spin)
+        form.addRow(self._label_with_help("BROWSER_COLLECT_MODE", "BROWSER_COLLECT_MODE"), self.collect_mode_combo)
+        form.addRow(self._label_with_help("SESSION_MODE", "SESSION_MODE"), self.session_mode_combo)
         layout.addLayout(form)
+
+        # Login helper (session_state.json)
+        login_row = QHBoxLayout()
+        self.login_open_btn = QPushButton("로그인 브라우저 열기")
+        self.login_save_btn = QPushButton("세션 저장")
+        self.login_cancel_btn = QPushButton("취소")
+        self.login_status_label = QLabel("로그인: 대기")
+        self.login_save_btn.setEnabled(False)
+        self.login_cancel_btn.setEnabled(False)
+        # add help to login buttons via tooltips
+        self.login_open_btn.setToolTip(self._help().get("LOGIN_OPEN", ""))
+        self.login_save_btn.setToolTip(self._help().get("LOGIN_SAVE", ""))
+        self.login_cancel_btn.setToolTip(self._help().get("LOGIN_CANCEL", ""))
+        login_row.addWidget(self.login_open_btn)
+        login_row.addWidget(self.login_save_btn)
+        login_row.addWidget(self.login_cancel_btn)
+        login_row.addWidget(self.login_status_label)
+        layout.addLayout(login_row)
 
         btn_row = QHBoxLayout()
         self.run_btn = QPushButton("수집 실행")
@@ -197,9 +373,22 @@ class MainWindow(QMainWindow):
         self.run_btn.clicked.connect(self._start_collect)
         self.stop_btn.clicked.connect(self._stop_collect)
         self.open_report_btn.clicked.connect(self._open_report_dir)
+        self.login_open_btn.clicked.connect(self._start_login_browser)
+        self.login_save_btn.clicked.connect(self._request_login_save)
+        self.login_cancel_btn.clicked.connect(self._request_login_cancel)
+
+        # Apply persisted theme
+        saved_theme = str(self._settings.value("theme", "light"))
+        theme = saved_theme if saved_theme in {"light", "dark"} else "light"
+        self.theme_dark_checkbox.setChecked(theme == "dark")
+        self._apply_theme("dark" if self.theme_dark_checkbox.isChecked() else "light")
+        self.theme_dark_checkbox.toggled.connect(lambda checked: self._apply_theme("dark" if checked else "light"))
 
     def _load_defaults(self) -> None:
-        self.band_id_edit.setText(os.getenv("BAND_ID", ""))
+        self._load_band_id_history()
+        env_band_id = os.getenv("BAND_ID", "").strip()
+        if env_band_id:
+            self.band_id_combo.setCurrentText(env_band_id)
         self.keywords_edit.setText(os.getenv("KEYWORDS", ""))
         self.authors_edit.setText(os.getenv("AUTHORS", ""))
         # Default: post_id 감소 수집 ON
@@ -242,6 +431,68 @@ class MainWindow(QMainWindow):
             self.collect_mode_combo.setCurrentText("modal")
         self._on_post_id_decrement_toggled(self.post_id_decrement_checkbox.isChecked())
 
+        # Login worker state
+        self._login_worker: LoginWorker | None = None
+
+    def _set_login_buttons(self, running: bool) -> None:
+        self.login_open_btn.setEnabled(not running)
+        self.login_save_btn.setEnabled(running)
+        self.login_cancel_btn.setEnabled(running)
+
+    @pyqtSlot(str)
+    def _set_login_status(self, text: str) -> None:
+        self.login_status_label.setText(text)
+
+    def _start_login_browser(self) -> None:
+        if self._login_worker is not None and self._login_worker.isRunning():
+            QMessageBox.information(self, "로그인", "이미 로그인 브라우저가 실행 중입니다.")
+            return
+        band_id_raw = self.band_id_combo.currentText().strip()
+        band_id = self._parse_band_id(band_id_raw)
+        if not band_id:
+            QMessageBox.warning(self, "입력 오류", "BAND_ID를 입력하세요.")
+            return
+        self._remember_band_id(band_id_raw)
+
+        overrides = {
+            "BAND_ID": band_id,
+            "START_DATE": self.start_date_edit.date().toString("yyyy-MM-dd"),
+            "END_DATE": self.end_date_edit.date().toString("yyyy-MM-dd"),
+            "END_DATE_LATEST": "true" if self.end_date_latest_checkbox.isChecked() else "false",
+        }
+        try:
+            config = load_config(overrides)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "설정 오류", f"설정 로드 실패: {exc}")
+            return
+        self._login_worker = LoginWorker(config)
+        self._login_worker.log.connect(lambda m: self._append_log(f"[로그인] {m}"))
+        self._login_worker.status.connect(self._set_login_status)
+        self._login_worker.finished.connect(self._on_login_finished)
+
+        self._set_login_status("로그인: 브라우저 열림(대기)")
+        self._set_login_buttons(True)
+        self._login_worker.start()
+
+    def _request_login_save(self) -> None:
+        if self._login_worker is None:
+            return
+        self._append_log("[로그인] 세션 저장 요청")
+        self._login_worker.request_save()
+
+    def _request_login_cancel(self) -> None:
+        if self._login_worker is None:
+            return
+        self._append_log("[로그인] 취소 요청")
+        self._login_worker.request_cancel()
+
+    @pyqtSlot(bool, str)
+    def _on_login_finished(self, ok: bool, session_path: str) -> None:
+        self._set_login_buttons(False)
+        if ok and session_path:
+            self._append_log(f"[로그인] 세션 저장 완료: {session_path}")
+        self._login_worker = None
+
     def _on_end_date_latest_toggled(self, checked: bool) -> None:
         self.end_date_edit.setEnabled(not checked)
         if checked:
@@ -275,8 +526,10 @@ class MainWindow(QMainWindow):
         self.collect_mode_combo.setEnabled(not checked)
 
     def _gather_env_overrides(self) -> dict[str, str]:
+        band_id_raw = self.band_id_combo.currentText().strip()
+        band_id = self._parse_band_id(band_id_raw)
         base = {
-            "BAND_ID": self.band_id_edit.text().strip(),
+            "BAND_ID": band_id,
             "START_DATE": self.start_date_edit.date().toString("yyyy-MM-dd"),
             "END_DATE": self.end_date_edit.date().toString("yyyy-MM-dd"),
             "END_DATE_LATEST": "true" if self.end_date_latest_checkbox.isChecked() else "false",
@@ -303,6 +556,72 @@ class MainWindow(QMainWindow):
             base["COLLECT_UNTIL_RANGE"] = "false"
             base["MODAL_MAX_POSTS"] = str(self.max_posts_spin.value())
         return base
+
+    def _parse_band_id(self, text: str) -> str:
+        t = (text or "").strip()
+        if not t:
+            return ""
+        digits = []
+        for ch in t:
+            if ch.isdigit():
+                digits.append(ch)
+            else:
+                break
+        return "".join(digits)
+
+    def _load_band_id_history(self) -> None:
+        items = self._settings.value("band_id_history", [])
+        if isinstance(items, str):
+            items = [items]
+        if not isinstance(items, list):
+            items = []
+        self.band_id_combo.clear()
+        for it in items[:20]:
+            s = str(it).strip()
+            if s:
+                self.band_id_combo.addItem(s)
+
+    def _remember_band_id(self, display_text: str) -> None:
+        s = (display_text or "").strip()
+        if not s:
+            return
+        # Ensure it starts with a numeric band id.
+        if not self._parse_band_id(s):
+            return
+        items = self._settings.value("band_id_history", [])
+        if isinstance(items, str):
+            items = [items]
+        if not isinstance(items, list):
+            items = []
+        normalized = [str(x).strip() for x in items if str(x).strip()]
+        if s in normalized:
+            normalized.remove(s)
+        normalized.insert(0, s)
+        normalized = normalized[:20]
+        self._settings.setValue("band_id_history", normalized)
+        self._load_band_id_history()
+        self.band_id_combo.setCurrentText(s)
+
+    def _apply_window_icon(self) -> None:
+        from PyQt6.QtGui import QIcon
+
+        candidates: list[Path] = []
+        # Packaged onedir: we copy app_icon.ico next to the exe.
+        try:
+            exe_dir = Path(sys.executable).resolve().parent
+            candidates.append(exe_dir / "app_icon.ico")
+        except OSError:
+            pass
+        # Dev: repo assets
+        candidates.append(Path(__file__).resolve().parents[1] / "assets" / "app_icon.ico")
+
+        for p in candidates:
+            try:
+                if p.is_file():
+                    self.setWindowIcon(QIcon(str(p)))
+                    return
+            except OSError:
+                continue
 
     def _append_log(self, text: str) -> None:
         self.log_view.appendPlainText(text)
@@ -359,6 +678,7 @@ class MainWindow(QMainWindow):
 
 
 def main() -> None:
+    apply_runtime_env()
     app = QApplication(sys.argv)
     win = MainWindow()
     win.show()

@@ -308,14 +308,69 @@
       settingsOpenBtn.focus();
     };
 
+    /** 브라우저 로컬 달력 기준 YYYY-MM-DD (toISOString은 UTC라 한국에서 하루 밀림) */
     function todayISO() {
       const d = new Date();
-      return d.toISOString().slice(0, 10);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
     }
-    document.getElementById("START_DATE").value = todayISO();
-    document.getElementById("END_DATE").value = todayISO();
-    // Default: END_DATE_LATEST is checked; ensure UI state is applied.
-    document.getElementById("END_DATE").disabled = true;
+
+    const DATE_RANGE_STORAGE_KEY = "bandus_dashboard_date_range";
+
+    function loadDateRange() {
+      try {
+        const raw = localStorage.getItem(DATE_RANGE_STORAGE_KEY);
+        if (!raw) return null;
+        const o = JSON.parse(raw);
+        if (!o || typeof o.start !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(o.start)) return null;
+        return o;
+      } catch {
+        return null;
+      }
+    }
+
+    function saveDateRange() {
+      try {
+        const endEl = document.getElementById("END_DATE");
+        localStorage.setItem(
+          DATE_RANGE_STORAGE_KEY,
+          JSON.stringify({
+            start: document.getElementById("START_DATE").value,
+            end: endEl.value,
+            endLatest: !!endLatest.checked,
+          }),
+        );
+      } catch {
+        /* ignore quota / private mode */
+      }
+    }
+
+    function applyDateRangeFromStorageOrDefault() {
+      const persisted = loadDateRange();
+      const startEl = document.getElementById("START_DATE");
+      const endEl = document.getElementById("END_DATE");
+      if (persisted) {
+        startEl.value = persisted.start;
+        endLatest.checked = persisted.endLatest !== false;
+        if (!endLatest.checked && typeof persisted.end === "string" && /^\d{4}-\d{2}-\d{2}$/.test(persisted.end)) {
+          endEl.value = persisted.end;
+          endEl.disabled = false;
+        } else {
+          endEl.value = todayISO();
+          endEl.disabled = true;
+        }
+      } else {
+        startEl.value = todayISO();
+        endEl.value = todayISO();
+        endEl.disabled = true;
+        endLatest.checked = true;
+      }
+      saveDateRange();
+    }
+    applyDateRangeFromStorageOrDefault();
+
     endLatest.onchange = () => {
       const endEl = document.getElementById("END_DATE");
       if (endLatest.checked) {
@@ -324,6 +379,7 @@
       } else {
         endEl.disabled = false;
       }
+      saveDateRange();
     };
 
     const tokenInput = document.getElementById("dashboardToken");
@@ -435,8 +491,6 @@
     }
     autoLimits.onchange = syncAutoLimitsUI;
     avgPosts.oninput = syncAutoLimitsUI;
-    document.getElementById("START_DATE").onchange = syncAutoLimitsUI;
-    document.getElementById("END_DATE").onchange = syncAutoLimitsUI;
     syncAutoLimitsUI();
 
     function computePostIdDecrementAuto() {
@@ -448,7 +502,7 @@
       const days = Math.max(1, Math.floor((ed - sd) / 86400000) + 1);
       const maxAttempts = Math.max(200, Math.min(5000, days * 40));
       // Must match server-side auto defaults in src/config.py
-      const timeBudget = Math.max(180, Math.min(3600, 120 + days * 60));
+      const timeBudget = Math.max(180, Math.min(43200, 120 + days * 60));
       return { days, maxAttempts, timeBudget };
     }
 
@@ -460,8 +514,16 @@
       if (!r) return;
       hint.textContent = `자동(비움): ${r.days}일 → 최대시도 ${r.maxAttempts}, 시간예산 ${r.timeBudget}초 (입력하면 수동 override)`;
     }
-    document.getElementById("START_DATE").onchange = () => { syncAutoLimitsUI(); syncPostIdAutoHint(); };
-    document.getElementById("END_DATE").onchange = () => { syncAutoLimitsUI(); syncPostIdAutoHint(); };
+    document.getElementById("START_DATE").onchange = () => {
+      saveDateRange();
+      syncAutoLimitsUI();
+      syncPostIdAutoHint();
+    };
+    document.getElementById("END_DATE").onchange = () => {
+      saveDateRange();
+      syncAutoLimitsUI();
+      syncPostIdAutoHint();
+    };
     syncPostIdAutoHint();
 
     const FIELD_HELP = {
@@ -674,6 +736,7 @@
         statusEl.textContent = "START_DATE / END_DATE를 선택하세요.";
         return;
       }
+      saveDateRange();
       const loginUrl = apiUrl("login/start");
       appendLog("[로그인] 브라우저 시작 요청 → " + loginUrl);
       try {
@@ -794,6 +857,16 @@
         statusEl.textContent = "BAND_ID를 입력하세요.";
         return;
       }
+      saveDateRange();
+      appendLog(
+        "[수집 요청] START_DATE=" +
+          payload.START_DATE +
+          " END_DATE_LATEST=" +
+          payload.END_DATE_LATEST +
+          " 표시END_DATE=" +
+          payload.END_DATE +
+          " (서버는 최신 모드일 때 종료일을 오늘로 계산합니다)",
+      );
       resultEl.innerHTML = "";
       logEl.textContent = "";
       statusEl.textContent = "시작 요청 중…";

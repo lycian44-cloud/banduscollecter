@@ -137,6 +137,14 @@ def get_config_warnings(config: AppConfig) -> list[str]:
 
 
 def load_config(overrides: Mapping[str, str] | None = None) -> AppConfig:
+    # Prefer an explicit project root (used by packaged builds).
+    _root_from_env = (os.getenv("BANDUS_PROJECT_ROOT") or "").strip()
+    if _root_from_env:
+        try:
+            load_dotenv(Path(_root_from_env).expanduser().resolve() / ".env", override=False)
+        except OSError:
+            pass
+
     _repo_root_default = Path(__file__).resolve().parent.parent
     load_dotenv(_repo_root_default / ".env", override=False)
     load_dotenv()
@@ -248,7 +256,7 @@ def load_config(overrides: Mapping[str, str] | None = None) -> AppConfig:
     if not raw_decrement_time_budget:
         # Heuristic: 15 days -> ~1020s. Clamp to 3~60 minutes.
         # NOTE: Long ranges tend to require more time than scrolling-based collection; keep this generous to avoid premature stops.
-        post_id_decrement_time_budget_seconds = max(180, min(3600, 120 + days * 60))
+        post_id_decrement_time_budget_seconds = max(180, min(43200, 120 + days * 60))
     else:
         post_id_decrement_time_budget_seconds = int(raw_decrement_time_budget)
 
