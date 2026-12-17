@@ -161,13 +161,26 @@ def launch_setup_and_exit(setup_path: Path, *, delay_seconds: int = 2) -> None:
     if not path.is_file():
         raise FileNotFoundError(str(path))
     wait = max(1, int(delay_seconds))
-    # Use cmd delay so file locks are released after this process exits.
-    # CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS keep installer alive after quit.
+    # Do NOT use `cmd /c start "" "path"` via argv list: list2cmdline mangles the
+    # empty window-title quotes and Windows tries to run "\\" (shown as ₩₩).
+    # PowerShell Start-Process keeps Unicode paths intact and survives app exit.
+    path_lit = json.dumps(str(path))
+    ps = f"Start-Sleep -Seconds {wait}; Start-Process -FilePath {path_lit}"
     creationflags = 0
     if os.name == "nt":
-        creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10)
+        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        creationflags = 0x00000008 | 0x00000200
     subprocess.Popen(
-        ["cmd.exe", "/c", f'timeout /t {wait} /nobreak >nul & start "" "{path}"'],
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            ps,
+        ],
         close_fds=True,
         creationflags=creationflags,
     )
