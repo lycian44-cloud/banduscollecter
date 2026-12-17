@@ -3,8 +3,8 @@
 지정 기간 내 네이버 Band 게시글을 수집해 엑셀 파일로 저장합니다.
 필터 조건은 `작성자 + 키워드` 조합을 사용하며, 사진 로컬 다운로드 경로와 댓글도 함께 정리합니다.
 
-- **버전**: `v0.1.16`
-- **Release**: `https://github.com/lycian44-cloud/banduscollecter/releases/tag/v0.1.16`
+- **버전**: `v0.1.17`
+- **Release**: `https://github.com/lycian44-cloud/banduscollecter/releases/tag/v0.1.17`
 - **변경 이력**: `CHANGELOG.md`
 - **업데이트**: 앱의 「업데이트 확인」으로 GitHub Release 설치본을 내려받아 업그레이드할 수 있습니다.
 
