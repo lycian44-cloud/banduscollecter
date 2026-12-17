@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
-from PyQt6.QtCore import QDate, QThread, pyqtSignal
+from PyQt6.QtCore import QDate, QThread, Qt, pyqtSignal
 from PyQt6.QtCore import pyqtSlot
 from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import (
@@ -35,6 +35,8 @@ from PyQt6.QtWidgets import (
 
 from src.collect_pipeline import run_collect
 from src.config import load_config
+from src.i18n import available_languages, get_language, is_rtl, set_language, t
+from src.i18n.guides import developer_contact_html, usage_guide_html
 from src.main import setup_logger
 from src.runtime_env import apply_runtime_env
 from src.session_login import run_login_session_interactive
@@ -70,21 +72,21 @@ class CollectorWorker(QThread):
             logger.addHandler(qt_handler)
 
             if self.isInterruptionRequested():
-                self.finished_error.emit("중지되었습니다.")
+                self.finished_error.emit(t("status.stopped"))
                 return
 
             result = run_collect(self.overrides, logger, config=config)
 
             if self.isInterruptionRequested():
-                self.finished_error.emit("중지되었습니다.")
+                self.finished_error.emit(t("status.stopped"))
                 return
 
             if result.success and result.report_path:
                 self.finished_ok.emit(str(result.report_path))
             else:
-                self.finished_error.emit(result.error_message or "실행 실패")
+                self.finished_error.emit(result.error_message or t("status.failed"))
         except Exception as exc:  # noqa: BLE001
-            self.finished_error.emit(f"실행 오류: {exc}")
+            self.finished_error.emit(t("status.run_error", error=exc))
         finally:
             if qt_handler is not None:
                 logging.getLogger("banduscollector").removeHandler(qt_handler)
@@ -155,15 +157,15 @@ class LoginWorker(QThread):
                 detach_playwright_after_save=True,
             )
             if ok:
-                self.status.emit("로그인: 저장됨")
+                self.status.emit(t("login.status_saved"))
                 self.login_finished.emit(True, str(self.config.session_state_path))
             else:
-                self.status.emit("로그인: 취소됨")
+                self.status.emit(t("login.status_cancelled"))
                 self.login_finished.emit(False, "")
         except Exception as exc:  # noqa: BLE001
             self._last_error = str(exc)
-            self.log.emit(f"[오류] {exc}")
-            self.status.emit("로그인: 오류")
+            self.log.emit(t("log.error_prefix", error=exc))
+            self.status.emit(t("login.status_error"))
             self.login_finished.emit(False, "")
 
 
@@ -174,11 +176,37 @@ class MainWindow(QMainWindow):
         self._settings = QSettings("BandusCollector", "BandusCollector")
         self.worker: CollectorWorker | None = None
         self.last_report_path: str = ""
+        self._login_worker: LoginWorker | None = None
+        self._update_check_worker: UpdateCheckWorker | None = None
+        self._update_download_worker: UpdateDownloadWorker | None = None
+        self._pending_release = None
         self._init_ui()
         self._load_defaults()
 
     def _help(self) -> dict[str, str]:
-        # 한 줄 요약 + 2~3줄 상세 (PyQt 전용)
+        # Korean help for ko; English for all other UI languages.
+        if get_language() != "ko":
+            return {
+                "BAND_ID": "Numeric Band ID\nExample: 68854565\nhttps://www.band.us/band/68854565",
+                "START_DATE": "Inclusive start date\nTimezone: TIMEZONE (default Asia/Seoul)",
+                "END_DATE": "Inclusive end date\nIf End date=today is checked, server uses today",
+                "KEYWORDS": "Optional keyword filter (comma-separated)",
+                "AUTHORS": "Optional author filter (comma-separated)",
+                "POST_ID_DECREMENT_COLLECT": "Recommended: open /post/{id} directly to reduce feed misses",
+                "POST_ID_DECREMENT_CONSECUTIVE_FAIL": "Stop after this many consecutive failures",
+                "POST_ID_DECREMENT_MAX_ATTEMPTS": "Max post_id attempts (or use Auto)",
+                "POST_ID_DECREMENT_TIME_BUDGET_SECONDS": "Time budget in seconds (or use Auto)",
+                "AUTO_LIMITS": "Auto-calc feed limits from date range [advanced]",
+                "AVG_POSTS_PER_DAY": "Average posts/day used by Auto limits",
+                "COLLECT_UNTIL_RANGE": "Collect as much as possible via feed scroll [advanced]",
+                "FEED_COLLECT_MAX_URLS": "Feed URL target / safety cap",
+                "MAX_RECENT_POSTS": "Recent posts hard cap",
+                "BROWSER_COLLECT_MODE": "modal / hybrid / list / manual",
+                "SESSION_MODE": "keep_playwright_open or close_after_run",
+                "LOGIN_OPEN": "Open browser, sign in manually, go to band posts",
+                "LOGIN_SAVE": "Save cookies to session_state.json",
+                "LOGIN_CANCEL": "Cancel login helper without saving",
+            }
         return {
             "BAND_ID": "수집할 밴드의 숫자 ID\n예: 68854565 (대한민국 구석구석)\n주소: www.band.us/band/68854565\n로그인/수집 모두 이 값으로 대상 밴드를 확인합니다.",
             "START_DATE": "수집 시작일(포함)\n이 날짜부터 작성된 게시글을 포함합니다.\n타임존은 TIMEZONE(기본 Asia/Seoul) 기준입니다.",
@@ -211,9 +239,11 @@ class MainWindow(QMainWindow):
         btn = QPushButton("?")
         btn.setFixedSize(22, 22)
         btn.setObjectName("HelpButton")
-        help_text = self._help().get(key, "")
+        self._help_labels[key] = lab
+        self._help_buttons[key] = btn
 
         def show_help() -> None:
+            help_text = self._help().get(key, "")
             if not help_text:
                 return
             QToolTip.showText(btn.mapToGlobal(btn.rect().bottomRight()), help_text, btn)
@@ -279,7 +309,14 @@ class MainWindow(QMainWindow):
         QApplication.instance().setStyleSheet(qss)  # type: ignore[union-attr]
 
     def _init_ui(self) -> None:
-        self.setWindowTitle(f"네이버밴드 게시글 수집기 v{APP_VERSION}")
+        self._help_labels: dict[str, QLabel] = {}
+        self._help_buttons: dict[str, QPushButton] = {}
+        self._lang_ready = False
+
+        saved_lang = str(self._settings.value("language", "ko") or "ko")
+        set_language(saved_lang)
+
+        self.setWindowTitle(t("app.title", version=APP_VERSION))
         self._apply_window_icon()
         self.resize(920, 700)
 
@@ -287,19 +324,25 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
 
-        # Theme selector + usage + contact + update
+        # Theme selector + usage + contact + language + update
         theme_row = QHBoxLayout()
-        self.usage_btn = QPushButton("사용방법")
-        self.usage_btn.setToolTip("밴드 게시글 수집기 사용 안내를 엽니다.")
-        self.contact_btn = QPushButton("개발자문의")
-        self.contact_btn.setToolTip("개선 제안·오류 제보 안내를 엽니다.")
-        self.theme_dark_checkbox = QCheckBox("다크 테마")
-        self.update_check_btn = QPushButton("업데이트 확인")
-        self.update_check_btn.setToolTip("GitHub Release에서 최신 설치본을 확인합니다.")
-        self.update_status_label = QLabel(f"버전 v{APP_VERSION}")
+        self.usage_btn = QPushButton(t("btn.usage"))
+        self.contact_btn = QPushButton(t("btn.contact"))
+        self.theme_dark_checkbox = QCheckBox(t("chk.dark_theme"))
+        self.lang_label = QLabel(t("label.language"))
+        self.lang_combo = QComboBox()
+        for code, label in available_languages():
+            self.lang_combo.addItem(label, code)
+        idx = self.lang_combo.findData(get_language())
+        if idx >= 0:
+            self.lang_combo.setCurrentIndex(idx)
+        self.update_check_btn = QPushButton(t("btn.update"))
+        self.update_status_label = QLabel(t("label.version", version=APP_VERSION))
         theme_row.addWidget(self.usage_btn)
         theme_row.addWidget(self.contact_btn)
         theme_row.addWidget(self.theme_dark_checkbox)
+        theme_row.addWidget(self.lang_label)
+        theme_row.addWidget(self.lang_combo)
         theme_row.addStretch(1)
         theme_row.addWidget(self.update_status_label)
         theme_row.addWidget(self.update_check_btn)
@@ -309,55 +352,48 @@ class MainWindow(QMainWindow):
         self.band_id_combo = QComboBox()
         self.band_id_combo.setEditable(True)
         self.band_id_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.band_id_combo.setPlaceholderText("예: 68854565 (대한민국 구석구석)")
+        self.band_id_combo.setPlaceholderText(t("placeholder.band_id"))
         self.start_date_edit = QDateEdit(calendarPopup=True)
         self.end_date_edit = QDateEdit(calendarPopup=True)
         self.start_date_edit.setDisplayFormat("yyyy-MM-dd")
         self.end_date_edit.setDisplayFormat("yyyy-MM-dd")
-        self.end_date_latest_checkbox = QCheckBox("종료일=최신(오늘)")
-        self.end_date_latest_checkbox.setToolTip("체크하면 END_DATE를 오늘로 고정하고 입력을 비활성화합니다.")
+        self.end_date_latest_checkbox = QCheckBox(t("chk.end_date_latest"))
         self.end_date_latest_checkbox.toggled.connect(self._on_end_date_latest_toggled)
         self.keywords_edit = QLineEdit()
         self.authors_edit = QLineEdit()
         # post_id 기반 수집(권장)
-        self.post_id_decrement_checkbox = QCheckBox("post_id 순차 감소로 수집 (누락 최소화)")
-        self.post_id_decrement_checkbox.setToolTip("피드를 스크롤하지 않고 /post/{id}를 직접 열어 수집합니다.")
+        self.post_id_decrement_checkbox = QCheckBox(t("chk.post_id_decrement"))
         self.post_id_decrement_checkbox.toggled.connect(self._on_post_id_decrement_toggled)
 
         self.dec_fail_spin = QSpinBox()
         self.dec_fail_spin.setRange(1, 500)
         self.dec_fail_spin.setValue(30)
-        self.dec_fail_spin.setToolTip("연속 404/권한 실패 허용 횟수(기본 30).")
 
-        self.dec_max_auto = QCheckBox("최대 시도 자동(기간 기반)")
-        self.dec_max_auto.setToolTip("체크하면 기간 길이에 맞춰 최대 시도 횟수를 자동 계산합니다.")
+        self.dec_max_auto = QCheckBox(t("chk.dec_max_auto"))
         self.dec_max_auto.toggled.connect(self._on_dec_auto_toggled)
         self.dec_max_spin = QSpinBox()
         self.dec_max_spin.setRange(0, 500000)
         self.dec_max_spin.setValue(2000)
-        self.dec_max_spin.setToolTip("post_id를 몇 개까지 내려가며 시도할지 상한입니다.")
 
-        self.dec_time_auto = QCheckBox("시간 예산 자동(기간 기반)")
-        self.dec_time_auto.setToolTip("체크하면 기간 길이에 맞춰 시간 예산(초)을 자동 계산합니다.")
+        self.dec_time_auto = QCheckBox(t("chk.dec_time_auto"))
         self.dec_time_auto.toggled.connect(self._on_dec_auto_toggled)
         self.dec_time_spin = QSpinBox()
         self.dec_time_spin.setRange(30, 7200)
         self.dec_time_spin.setValue(600)
-        self.dec_time_spin.setToolTip("post_id 수집 단계 시간 예산(초). 예산이 먼저 끝나면 그 시점에서 중단합니다.")
 
         # 고급/호환(피드 기반) 옵션은 유지하되, post_id ON일 때는 덜 중요하므로 아래로 배치
-        self.auto_limits_checkbox = QCheckBox("상한 자동 계산(기간 기반) [고급/호환]")
+        self.auto_limits_checkbox = QCheckBox(t("chk.auto_limits"))
         self.auto_limits_checkbox.toggled.connect(self._on_auto_limits_toggled)
         self.avg_posts_spin = QSpinBox()
         self.avg_posts_spin.setRange(1, 200)
         self.avg_posts_spin.setValue(20)
-        self.collect_until_checkbox = QCheckBox("기간 내 최대한 모두 수집(피드 기반) [고급/호환]")
+        self.collect_until_checkbox = QCheckBox(t("chk.collect_until"))
         self.collect_until_checkbox.toggled.connect(self._on_collect_until_toggled)
-        self.max_posts_label = QLabel("FEED_COLLECT_MAX_URLS (최근 게시글 목표)")
+        self.max_posts_label = QLabel(t("label.max_posts_feed"))
         self.max_posts_spin = QSpinBox()
         self.max_posts_spin.setRange(500, 500000)
         self.max_posts_spin.setValue(50000)
-        self.max_recent_label = QLabel("MAX_RECENT_POSTS (최근 최대 게시글 수)")
+        self.max_recent_label = QLabel(t("label.max_recent"))
         self.max_recent_spin = QSpinBox()
         self.max_recent_spin.setRange(0, 500000)
         self.max_recent_spin.setValue(120)
@@ -370,8 +406,8 @@ class MainWindow(QMainWindow):
         form.addRow(self._label_with_help("START_DATE", "START_DATE"), self.start_date_edit)
         form.addRow(self._label_with_help("END_DATE", "END_DATE"), self.end_date_edit)
         form.addRow("", self.end_date_latest_checkbox)
-        form.addRow(self._label_with_help("KEYWORDS", "KEYWORDS(쉼표)"), self.keywords_edit)
-        form.addRow(self._label_with_help("AUTHORS", "AUTHORS(쉼표)"), self.authors_edit)
+        form.addRow(self._label_with_help("KEYWORDS", t("label.keywords")), self.keywords_edit)
+        form.addRow(self._label_with_help("AUTHORS", t("label.authors")), self.authors_edit)
         form.addRow("", self.post_id_decrement_checkbox)
         form.addRow(self._label_with_help("POST_ID_DECREMENT_CONSECUTIVE_FAIL", "POST_ID_DECREMENT_CONSECUTIVE_FAIL"), self.dec_fail_spin)
         form.addRow("", self.dec_max_auto)
@@ -382,24 +418,20 @@ class MainWindow(QMainWindow):
         form.addRow("", self.auto_limits_checkbox)
         form.addRow(self._label_with_help("AVG_POSTS_PER_DAY", "AVG_POSTS_PER_DAY"), self.avg_posts_spin)
         form.addRow("", self.collect_until_checkbox)
-        form.addRow(self._label_with_help("FEED_COLLECT_MAX_URLS", self.max_posts_label.text()), self.max_posts_spin)
-        form.addRow(self._label_with_help("MAX_RECENT_POSTS", self.max_recent_label.text()), self.max_recent_spin)
+        form.addRow(self._label_with_help("FEED_COLLECT_MAX_URLS", t("label.max_posts_feed")), self.max_posts_spin)
+        form.addRow(self._label_with_help("MAX_RECENT_POSTS", t("label.max_recent")), self.max_recent_spin)
         form.addRow(self._label_with_help("BROWSER_COLLECT_MODE", "BROWSER_COLLECT_MODE"), self.collect_mode_combo)
         form.addRow(self._label_with_help("SESSION_MODE", "SESSION_MODE"), self.session_mode_combo)
         layout.addLayout(form)
 
         # Login helper (session_state.json)
         login_row = QHBoxLayout()
-        self.login_open_btn = QPushButton("로그인 브라우저 열기")
-        self.login_save_btn = QPushButton("세션 저장")
-        self.login_cancel_btn = QPushButton("취소")
-        self.login_status_label = QLabel("로그인: 대기")
+        self.login_open_btn = QPushButton(t("btn.login_open"))
+        self.login_save_btn = QPushButton(t("btn.login_save"))
+        self.login_cancel_btn = QPushButton(t("btn.login_cancel"))
+        self.login_status_label = QLabel(t("login.status_idle"))
         self.login_save_btn.setEnabled(False)
         self.login_cancel_btn.setEnabled(False)
-        # add help to login buttons via tooltips
-        self.login_open_btn.setToolTip(self._help().get("LOGIN_OPEN", ""))
-        self.login_save_btn.setToolTip(self._help().get("LOGIN_SAVE", ""))
-        self.login_cancel_btn.setToolTip(self._help().get("LOGIN_CANCEL", ""))
         login_row.addWidget(self.login_open_btn)
         login_row.addWidget(self.login_save_btn)
         login_row.addWidget(self.login_cancel_btn)
@@ -407,9 +439,9 @@ class MainWindow(QMainWindow):
         layout.addLayout(login_row)
 
         btn_row = QHBoxLayout()
-        self.run_btn = QPushButton("수집 실행")
-        self.stop_btn = QPushButton("중지")
-        self.open_report_btn = QPushButton("결과 파일 폴더 열기")
+        self.run_btn = QPushButton(t("btn.run"))
+        self.stop_btn = QPushButton(t("btn.stop"))
+        self.open_report_btn = QPushButton(t("btn.open_report"))
         self.stop_btn.setEnabled(False)
         self.open_report_btn.setEnabled(False)
         btn_row.addWidget(self.run_btn)
@@ -417,7 +449,7 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self.open_report_btn)
         layout.addLayout(btn_row)
 
-        self.status_label = QLabel("대기 중")
+        self.status_label = QLabel(t("status.idle"))
         layout.addWidget(self.status_label)
 
         self.log_view = QPlainTextEdit()
@@ -433,6 +465,7 @@ class MainWindow(QMainWindow):
         self.update_check_btn.clicked.connect(lambda: self._check_for_updates(manual=True))
         self.usage_btn.clicked.connect(self._show_usage_guide)
         self.contact_btn.clicked.connect(self._show_developer_contact)
+        self.lang_combo.currentIndexChanged.connect(self._on_language_changed)
 
         # Apply persisted theme
         saved_theme = str(self._settings.value("theme", "light"))
@@ -440,6 +473,8 @@ class MainWindow(QMainWindow):
         self.theme_dark_checkbox.setChecked(theme == "dark")
         self._apply_theme("dark" if self.theme_dark_checkbox.isChecked() else "light")
         self.theme_dark_checkbox.toggled.connect(lambda checked: self._apply_theme("dark" if checked else "light"))
+        self._apply_language()
+        self._lang_ready = True
 
     def _load_defaults(self) -> None:
         self._load_band_id_history()
@@ -488,114 +523,98 @@ class MainWindow(QMainWindow):
             self.collect_mode_combo.setCurrentText("modal")
         self._on_post_id_decrement_toggled(self.post_id_decrement_checkbox.isChecked())
 
-        # Login worker state
-        self._login_worker: LoginWorker | None = None
-        self._update_check_worker: UpdateCheckWorker | None = None
-        self._update_download_worker: UpdateDownloadWorker | None = None
-        self._pending_release = None
-
         # Optional startup update check (non-blocking).
         if (os.getenv("UPDATE_CHECK_ON_START") or "true").strip().lower() in {"1", "true", "yes", "y", "on"}:
             from PyQt6.QtCore import QTimer
 
             QTimer.singleShot(1500, lambda: self._check_for_updates(manual=False))
 
-    def _usage_guide_html(self) -> str:
-        return f"""
-        <h2>밴드 게시글 수집기 사용방법</h2>
-        <p>지정 기간의 네이버 Band 게시글을 수집해 엑셀로 저장합니다. (버전 v{APP_VERSION})</p>
+    def _on_language_changed(self, _index: int = 0) -> None:
+        if not getattr(self, "_lang_ready", False):
+            return
+        code = str(self.lang_combo.currentData() or "ko")
+        set_language(code)
+        self._settings.setValue("language", code)
+        self._apply_language()
 
-        <h3>1. 기본 준비</h3>
-        <ol>
-          <li><b>BAND_ID</b>를 입력합니다. 예: <code>68854565</code> (대한민국 구석구석)<br>
-              주소: <code>https://www.band.us/band/68854565</code></li>
-          <li><b>START_DATE</b> / <b>END_DATE</b>를 설정합니다. 종료일을 오늘로 두려면 「종료일=최신(오늘)」을 체크하세요.</li>
-          <li>필요하면 <b>KEYWORDS</b>, <b>AUTHORS</b>를 쉼표로 구분해 입력합니다. 비우면 해당 필터는 적용되지 않습니다.</li>
-        </ol>
-
-        <h3>2. 로그인 (권장)</h3>
-        <ol>
-          <li>상단의 <b>로그인 브라우저 열기</b>를 누릅니다.</li>
-          <li>열린 브라우저에서 Band에 직접 로그인한 뒤, 해당 밴드 게시글 목록까지 이동합니다.</li>
-          <li>주소창이 <code>.../band/숫자/post</code> 형태인지 확인한 다음 <b>세션 저장</b>을 누릅니다.</li>
-          <li>저장된 세션은 이후 수집에 재사용됩니다. (비밀번호를 프로그램에 저장하지 않는 방식)</li>
-        </ol>
-
-        <h3>3. 수집 실행</h3>
-        <ol>
-          <li>권장: <b>post_id 순차 감소로 수집</b>을 켭니다. (피드 점프로 인한 누락을 줄입니다)</li>
-          <li><b>수집 실행</b>을 누르면 로그가 아래에 표시됩니다.</li>
-          <li>완료되면 엑셀 리포트와 이미지가 결과 폴더에 저장됩니다. <b>결과 파일 폴더 열기</b>로 확인할 수 있습니다.</li>
-          <li><b>중지</b>는 현재 단계가 끝난 뒤 안전하게 반영됩니다.</li>
-        </ol>
-
-        <h3>4. 결과물</h3>
-        <ul>
-          <li>엑셀: <code>output/report_YYYYMMDD_YYYYMMDD.xlsx</code></li>
-          <li>이미지: <code>output/images/...</code></li>
-          <li>실행 로그: <code>output/run_log.txt</code></li>
-        </ul>
-
-        <h3>5. 팁</h3>
-        <ul>
-          <li>Band 페이지가 느리게 뜰 때는 잠시 기다려 주세요. 프로그램이 콘텐츠가 보일 때까지 대기합니다.</li>
-          <li>최신 설치본은 상단 <b>업데이트 확인</b>으로 받을 수 있습니다.</li>
-          <li>상세 문서: GitHub Release / README</li>
-        </ul>
-        """
+    def _apply_language(self) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.setLayoutDirection(
+                Qt.LayoutDirection.RightToLeft if is_rtl() else Qt.LayoutDirection.LeftToRight
+            )
+        self.setWindowTitle(t("app.title", version=APP_VERSION))
+        self.usage_btn.setText(t("btn.usage"))
+        self.usage_btn.setToolTip(t("tip.usage"))
+        self.contact_btn.setText(t("btn.contact"))
+        self.contact_btn.setToolTip(t("tip.contact"))
+        self.theme_dark_checkbox.setText(t("chk.dark_theme"))
+        self.lang_label.setText(t("label.language"))
+        self.update_check_btn.setText(t("btn.update"))
+        self.update_check_btn.setToolTip(t("tip.update"))
+        self.update_status_label.setText(t("label.version", version=APP_VERSION))
+        self.band_id_combo.setPlaceholderText(t("placeholder.band_id"))
+        self.end_date_latest_checkbox.setText(t("chk.end_date_latest"))
+        self.post_id_decrement_checkbox.setText(t("chk.post_id_decrement"))
+        self.dec_max_auto.setText(t("chk.dec_max_auto"))
+        self.dec_time_auto.setText(t("chk.dec_time_auto"))
+        self.auto_limits_checkbox.setText(t("chk.auto_limits"))
+        self.collect_until_checkbox.setText(t("chk.collect_until"))
+        self.max_posts_label.setText(
+            t("label.max_posts_feed") if self.collect_until_checkbox.isChecked() else t("label.max_posts_modal")
+        )
+        self.max_recent_label.setText(t("label.max_recent"))
+        if "KEYWORDS" in self._help_labels:
+            self._help_labels["KEYWORDS"].setText(t("label.keywords"))
+        if "AUTHORS" in self._help_labels:
+            self._help_labels["AUTHORS"].setText(t("label.authors"))
+        if "FEED_COLLECT_MAX_URLS" in self._help_labels:
+            self._help_labels["FEED_COLLECT_MAX_URLS"].setText(self.max_posts_label.text())
+        if "MAX_RECENT_POSTS" in self._help_labels:
+            self._help_labels["MAX_RECENT_POSTS"].setText(self.max_recent_label.text())
+        self.login_open_btn.setText(t("btn.login_open"))
+        self.login_save_btn.setText(t("btn.login_save"))
+        self.login_cancel_btn.setText(t("btn.login_cancel"))
+        help_map = self._help()
+        self.login_open_btn.setToolTip(help_map.get("LOGIN_OPEN", ""))
+        self.login_save_btn.setToolTip(help_map.get("LOGIN_SAVE", ""))
+        self.login_cancel_btn.setToolTip(help_map.get("LOGIN_CANCEL", ""))
+        login_worker = getattr(self, "_login_worker", None)
+        login_running = login_worker is not None and login_worker.isRunning()
+        if not login_running:
+            self.login_status_label.setText(t("login.status_idle"))
+        self.run_btn.setText(t("btn.run"))
+        self.stop_btn.setText(t("btn.stop"))
+        self.open_report_btn.setText(t("btn.open_report"))
+        collecting = self.worker is not None and self.worker.isRunning()
+        if not collecting:
+            if self.last_report_path and self.open_report_btn.isEnabled():
+                self.status_label.setText(t("status.done", path=self.last_report_path))
+            else:
+                self.status_label.setText(t("status.idle"))
 
     def _show_usage_guide(self) -> None:
         dialog = QDialog(self)
-        dialog.setWindowTitle("사용방법")
+        dialog.setWindowTitle(t("dialog.usage_title"))
         dialog.resize(640, 560)
         layout = QVBoxLayout(dialog)
         browser = QTextBrowser()
         browser.setOpenExternalLinks(True)
-        browser.setHtml(self._usage_guide_html())
+        browser.setHtml(usage_guide_html(APP_VERSION))
         layout.addWidget(browser)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         dialog.exec()
 
-    def _developer_contact_html(self) -> str:
-        return f"""
-        <h2>개발자 문의 / Developer Contact</h2>
-        <p>버전 v{APP_VERSION}</p>
-
-        <h3>한국어</h3>
-        <p>프로그램 <b>개선 사항</b>이나 <b>오류 내용</b>을 전달하실 때는 아래 이메일로 연락 바랍니다.</p>
-        <p><b>이메일:</b> <a href="mailto:Lycian44@gmail.com">Lycian44@gmail.com</a></p>
-        <p>가능하면 아래 정보를 함께 보내 주세요.</p>
-        <ul>
-          <li>사용 중인 프로그램 버전</li>
-          <li>발생 시각과 진행하던 작업(로그인/수집 등)</li>
-          <li>오류 메시지 또는 화면 설명</li>
-          <li><code>output/run_log.txt</code> 내용(개인정보가 포함되지 않도록 확인 후)</li>
-        </ul>
-
-        <hr>
-
-        <h3>English</h3>
-        <p>For <b>improvement suggestions</b> or to report <b>errors/bugs</b>, please contact:</p>
-        <p><b>Email:</b> <a href="mailto:Lycian44@gmail.com">Lycian44@gmail.com</a></p>
-        <p>If possible, please include:</p>
-        <ul>
-          <li>App version you are using</li>
-          <li>When it happened and what you were doing (login, collect, etc.)</li>
-          <li>Error message or a short description of the screen</li>
-          <li><code>output/run_log.txt</code> (after removing any personal information)</li>
-        </ul>
-        """
-
     def _show_developer_contact(self) -> None:
         dialog = QDialog(self)
-        dialog.setWindowTitle("개발자문의")
+        dialog.setWindowTitle(t("dialog.contact_title"))
         dialog.resize(560, 460)
         layout = QVBoxLayout(dialog)
         browser = QTextBrowser()
         browser.setOpenExternalLinks(True)
-        browser.setHtml(self._developer_contact_html())
+        browser.setHtml(developer_contact_html(APP_VERSION))
         layout.addWidget(browser)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(dialog.reject)
@@ -605,17 +624,17 @@ class MainWindow(QMainWindow):
     def _check_for_updates(self, *, manual: bool) -> None:
         if self._update_check_worker is not None and self._update_check_worker.isRunning():
             if manual:
-                QMessageBox.information(self, "업데이트", "이미 업데이트 확인 중입니다.")
+                QMessageBox.information(self, t("msg.update_title"), t("msg.update_already_checking"))
             return
         if self._update_download_worker is not None and self._update_download_worker.isRunning():
             if manual:
-                QMessageBox.information(self, "업데이트", "이미 다운로드 중입니다.")
+                QMessageBox.information(self, t("msg.update_title"), t("msg.update_already_downloading"))
             return
 
         self.update_check_btn.setEnabled(False)
-        self.update_status_label.setText("업데이트 확인 중…")
+        self.update_status_label.setText(t("msg.update_checking"))
         if manual:
-            self._append_log("[업데이트] GitHub Release 확인 중…")
+            self._append_log(f"[Update] {t('msg.update_checking')}")
 
         worker = UpdateCheckWorker(APP_VERSION)
         self._update_check_worker = worker
@@ -628,26 +647,30 @@ class MainWindow(QMainWindow):
         self.update_check_btn.setEnabled(True)
         self._update_check_worker = None
         if release is None:
-            self.update_status_label.setText(f"최신 버전입니다 (v{APP_VERSION})")
+            self.update_status_label.setText(t("msg.update_latest", version=APP_VERSION))
             if manual:
-                QMessageBox.information(self, "업데이트", f"이미 최신 버전입니다.\n현재: v{APP_VERSION}")
+                QMessageBox.information(
+                    self,
+                    t("msg.update_title"),
+                    t("msg.update_already_latest_detail", version=APP_VERSION),
+                )
             return
 
         self._pending_release = release
-        self.update_status_label.setText(f"새 버전 있음: v{release.version}")
-        self._append_log(f"[업데이트] 새 버전 발견: v{release.version} ({release.setup_name})")
+        self.update_status_label.setText(t("msg.update_available", version=release.version))
+        self._append_log(f"[Update] v{release.version} ({release.setup_name})")
         detail = (release.body or "").strip()
         if len(detail) > 600:
             detail = detail[:600] + "…"
-        msg = (
-            f"새 버전 v{release.version} 이(가) 있습니다.\n"
-            f"현재: v{APP_VERSION}\n\n"
-            f"{detail}\n\n"
-            "지금 설치 파일을 내려받아 업데이트를 진행할까요?"
+        msg = t(
+            "msg.update_available_body",
+            version=release.version,
+            current=APP_VERSION,
+            detail=detail,
         )
         ans = QMessageBox.question(
             self,
-            "업데이트 가능",
+            t("msg.update_available_title"),
             msg,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
@@ -658,14 +681,14 @@ class MainWindow(QMainWindow):
     def _on_update_check_failed(self, err: str, *, manual: bool = True) -> None:
         self.update_check_btn.setEnabled(True)
         self._update_check_worker = None
-        self.update_status_label.setText(f"버전 v{APP_VERSION}")
-        self._append_log(f"[업데이트] 확인 실패: {err}")
+        self.update_status_label.setText(t("label.version", version=APP_VERSION))
+        self._append_log(f"[Update] {err}")
         if manual:
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Warning)
-            box.setWindowTitle("업데이트 확인 실패")
+            box.setWindowTitle(t("msg.update_check_failed_title"))
             box.setText(err)
-            open_btn = box.addButton("Release 페이지 열기", QMessageBox.ButtonRole.ActionRole)
+            open_btn = box.addButton(t("msg.open_release_page"), QMessageBox.ButtonRole.ActionRole)
             box.addButton(QMessageBox.StandardButton.Ok)
             box.exec()
             if box.clickedButton() is open_btn:
@@ -673,8 +696,8 @@ class MainWindow(QMainWindow):
 
     def _start_update_download(self, release) -> None:
         self.update_check_btn.setEnabled(False)
-        self.update_status_label.setText(f"다운로드 중… v{release.version}")
-        self._append_log(f"[업데이트] 다운로드 시작: {release.setup_url}")
+        self.update_status_label.setText(t("msg.update_downloading", version=release.version))
+        self._append_log(f"[Update] {release.setup_url}")
         worker = UpdateDownloadWorker(release)
         self._update_download_worker = worker
         worker.progress.connect(self._on_update_progress)
@@ -686,25 +709,21 @@ class MainWindow(QMainWindow):
     def _on_update_progress(self, done: int, total: int) -> None:
         if total > 0:
             pct = int(done * 100 / total)
-            self.update_status_label.setText(f"다운로드 중… {pct}%")
+            self.update_status_label.setText(t("msg.update_downloading_pct", pct=pct))
         else:
             mb = done / (1024 * 1024)
-            self.update_status_label.setText(f"다운로드 중… {mb:.1f} MB")
+            self.update_status_label.setText(t("msg.update_downloading_mb", mb=mb))
 
     @pyqtSlot(str)
     def _on_update_downloaded(self, setup_path: str) -> None:
         self._update_download_worker = None
         self.update_check_btn.setEnabled(True)
-        self.update_status_label.setText("설치 프로그램 실행 준비")
-        self._append_log(f"[업데이트] 다운로드 완료: {setup_path}")
+        self.update_status_label.setText(t("msg.update_ready_install"))
+        self._append_log(f"[Update] {setup_path}")
         ans = QMessageBox.question(
             self,
-            "업데이트 설치",
-            "설치 파일 다운로드가 완료되었습니다.\n\n"
-            "확인 시:\n"
-            "1) 설치 프로그램이 실행되고\n"
-            "2) 현재 실행 중인 프로그램은 자동 종료됩니다.\n"
-            "3) 설치 과정에서 이전 버전을 제거한 뒤 새 버전을 설치합니다.",
+            t("msg.update_install_title"),
+            t("msg.update_install_body"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
@@ -714,22 +733,22 @@ class MainWindow(QMainWindow):
             # Start installer after a short delay, then quit this process immediately.
             launch_setup_and_exit(Path(setup_path), delay_seconds=2)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "업데이트 실행 실패", str(exc))
+            QMessageBox.warning(self, t("msg.update_launch_failed"), str(exc))
             return
-        self._append_log("[업데이트] 설치 프로그램 예약됨 — 앱을 종료합니다.")
-        self.update_status_label.setText("업데이트 설치를 위해 종료합니다…")
+        self._append_log("[Update] installer scheduled — quitting")
+        self.update_status_label.setText(t("msg.update_quitting"))
         QApplication.instance().quit()  # type: ignore[union-attr]
 
     def _on_update_download_failed(self, err: str) -> None:
         self._update_download_worker = None
         self.update_check_btn.setEnabled(True)
-        self.update_status_label.setText(f"버전 v{APP_VERSION}")
-        self._append_log(f"[업데이트] 다운로드 실패: {err}")
+        self.update_status_label.setText(t("label.version", version=APP_VERSION))
+        self._append_log(f"[Update] {err}")
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("업데이트 다운로드 실패")
+        box.setWindowTitle(t("msg.update_download_failed_title"))
         box.setText(err)
-        open_btn = box.addButton("Release 페이지 열기", QMessageBox.ButtonRole.ActionRole)
+        open_btn = box.addButton(t("msg.open_release_page"), QMessageBox.ButtonRole.ActionRole)
         box.addButton(QMessageBox.StandardButton.Ok)
         box.exec()
         if box.clickedButton() is open_btn:
@@ -746,12 +765,12 @@ class MainWindow(QMainWindow):
 
     def _start_login_browser(self) -> None:
         if self._login_worker is not None and self._login_worker.isRunning():
-            QMessageBox.information(self, "로그인", "이미 로그인 브라우저가 실행 중입니다.")
+            QMessageBox.information(self, t("msg.login_title"), t("msg.login_already_running"))
             return
         band_id_raw = self.band_id_combo.currentText().strip()
         band_id = self._parse_band_id(band_id_raw)
         if not band_id:
-            QMessageBox.warning(self, "입력 오류", "BAND_ID를 입력하세요.")
+            QMessageBox.warning(self, t("msg.input_error"), t("msg.band_id_required"))
             return
         self._remember_band_id(band_id_raw)
 
@@ -764,28 +783,28 @@ class MainWindow(QMainWindow):
         try:
             config = load_config(overrides)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "설정 오류", f"설정 로드 실패: {exc}")
+            QMessageBox.warning(self, t("msg.config_error"), t("msg.config_load_failed", error=exc))
             return
         self._login_worker = LoginWorker(config)
-        self._login_worker.log.connect(lambda m: self._append_log(f"[로그인] {m}"))
+        self._login_worker.log.connect(lambda m: self._append_log(f"[Login] {m}"))
         self._login_worker.status.connect(self._set_login_status)
         self._login_worker.login_finished.connect(self._on_login_finished)
 
-        self._set_login_status("로그인: 브라우저 여는 중…")
+        self._set_login_status(t("login.status_opening"))
         self._set_login_buttons(True)
-        self._append_log("[로그인] 브라우저 실행 요청")
+        self._append_log("[Login] open browser")
         self._login_worker.start()
 
     def _request_login_save(self) -> None:
         if self._login_worker is None:
             return
-        self._append_log("[로그인] 세션 저장 요청")
+        self._append_log("[Login] save session")
         self._login_worker.request_save()
 
     def _request_login_cancel(self) -> None:
         if self._login_worker is None:
             return
-        self._append_log("[로그인] 취소 요청")
+        self._append_log("[Login] cancel")
         self._login_worker.request_cancel()
 
     @pyqtSlot(bool, str)
@@ -795,14 +814,12 @@ class MainWindow(QMainWindow):
             err = getattr(self._login_worker, "_last_error", "") or ""
         self._set_login_buttons(False)
         if ok and session_path:
-            self._append_log(f"[로그인] 세션 저장 완료: {session_path}")
+            self._append_log(f"[Login] saved: {session_path}")
         elif err:
             QMessageBox.warning(
                 self,
-                "로그인 브라우저 오류",
-                "브라우저를 열지 못했습니다.\n\n"
-                f"{err}\n\n"
-                "해결: 프로젝트에서 `python -m playwright install chromium` 실행 후 다시 시도하세요.",
+                t("login.browser_error_title"),
+                t("login.browser_error_body", error=err),
             )
         self._login_worker = None
 
@@ -813,15 +830,17 @@ class MainWindow(QMainWindow):
 
     def _on_collect_until_toggled(self, checked: bool) -> None:
         if checked:
-            self.max_posts_label.setText("FEED_COLLECT_MAX_URLS (최근 게시글 목표)")
+            self.max_posts_label.setText(t("label.max_posts_feed"))
             self.max_posts_spin.setRange(500, 500000)
             if self.max_posts_spin.value() < 500:
                 self.max_posts_spin.setValue(50000)
         else:
-            self.max_posts_label.setText("MODAL_MAX_POSTS")
+            self.max_posts_label.setText(t("label.max_posts_modal"))
             self.max_posts_spin.setRange(1, 5000)
             if self.max_posts_spin.value() > 5000:
                 self.max_posts_spin.setValue(20)
+        if "FEED_COLLECT_MAX_URLS" in getattr(self, "_help_labels", {}):
+            self._help_labels["FEED_COLLECT_MAX_URLS"].setText(self.max_posts_label.text())
 
     def _on_auto_limits_toggled(self, checked: bool) -> None:
         self.avg_posts_spin.setEnabled(checked)
@@ -871,11 +890,11 @@ class MainWindow(QMainWindow):
         return base
 
     def _parse_band_id(self, text: str) -> str:
-        t = (text or "").strip()
-        if not t:
+        raw = (text or "").strip()
+        if not raw:
             return ""
         digits = []
-        for ch in t:
+        for ch in raw:
             if ch.isdigit():
                 digits.append(ch)
             else:
@@ -942,12 +961,12 @@ class MainWindow(QMainWindow):
     def _start_collect(self) -> None:
         overrides = self._gather_env_overrides()
         if not overrides["BAND_ID"]:
-            QMessageBox.warning(self, "입력 오류", "BAND_ID를 입력하세요.")
+            QMessageBox.warning(self, t("msg.input_error"), t("msg.band_id_required"))
             return
         self.log_view.clear()
         self.open_report_btn.setEnabled(False)
         self.last_report_path = ""
-        self.status_label.setText("수집 실행 중...")
+        self.status_label.setText(t("status.running"))
         self.run_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
 
@@ -960,24 +979,24 @@ class MainWindow(QMainWindow):
     def _stop_collect(self) -> None:
         if self.worker and self.worker.isRunning():
             self.worker.requestInterruption()
-            self._append_log("중지 요청을 보냈습니다. 현재 단계가 끝나면 중지됩니다.")
-            self.status_label.setText("중지 요청됨...")
+            self._append_log(t("log.stop_requested"))
+            self.status_label.setText(t("status.stop_requested"))
 
     def _on_finished_ok(self, report_path: str) -> None:
         self.last_report_path = report_path
-        self.status_label.setText(f"완료: {report_path}")
-        self._append_log(f"완료: {report_path}")
+        self.status_label.setText(t("status.done", path=report_path))
+        self._append_log(t("status.done", path=report_path))
         self.run_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.open_report_btn.setEnabled(True)
         try:
             os.startfile(report_path)
-            self._append_log("엑셀 파일을 자동으로 열었습니다.")
+            self._append_log(t("log.excel_opened"))
         except Exception as exc:  # noqa: BLE001
-            self._append_log(f"엑셀 자동 열기 실패: {exc}")
+            self._append_log(t("log.excel_open_failed", error=exc))
 
     def _on_finished_error(self, message: str) -> None:
-        self.status_label.setText("실행 실패")
+        self.status_label.setText(t("status.failed"))
         self._append_log(message)
         self.run_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
