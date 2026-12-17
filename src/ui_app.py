@@ -35,7 +35,7 @@ from src.config import load_config
 from src.main import setup_logger
 from src.runtime_env import apply_runtime_env
 from src.session_login import run_login_session_interactive
-from src.updater import check_for_update, download_setup, launch_setup_and_exit
+from src.updater import check_for_update, download_setup, launch_setup_and_exit, open_release_page
 from src import __version__ as APP_VERSION
 
 
@@ -548,7 +548,15 @@ class MainWindow(QMainWindow):
         self.update_status_label.setText(f"버전 v{APP_VERSION}")
         self._append_log(f"[업데이트] 확인 실패: {err}")
         if manual:
-            QMessageBox.warning(self, "업데이트 확인 실패", err)
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle("업데이트 확인 실패")
+            box.setText(err)
+            open_btn = box.addButton("Release 페이지 열기", QMessageBox.ButtonRole.ActionRole)
+            box.addButton(QMessageBox.StandardButton.Ok)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                open_release_page(None)
 
     def _start_update_download(self, release) -> None:
         self.update_check_btn.setEnabled(False)
@@ -597,7 +605,15 @@ class MainWindow(QMainWindow):
         self.update_check_btn.setEnabled(True)
         self.update_status_label.setText(f"버전 v{APP_VERSION}")
         self._append_log(f"[업데이트] 다운로드 실패: {err}")
-        QMessageBox.warning(self, "업데이트 다운로드 실패", err)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("업데이트 다운로드 실패")
+        box.setText(err)
+        open_btn = box.addButton("Release 페이지 열기", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.exec()
+        if box.clickedButton() is open_btn:
+            open_release_page(self._pending_release)
 
     def _set_login_buttons(self, running: bool) -> None:
         self.login_open_btn.setEnabled(not running)
