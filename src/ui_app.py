@@ -700,17 +700,24 @@ class MainWindow(QMainWindow):
         ans = QMessageBox.question(
             self,
             "업데이트 설치",
-            "설치 파일 다운로드가 완료되었습니다.\n설치 프로그램을 실행할까요?\n(설치 중에는 현재 프로그램을 종료하는 것이 안전합니다.)",
+            "설치 파일 다운로드가 완료되었습니다.\n\n"
+            "확인 시:\n"
+            "1) 설치 프로그램이 실행되고\n"
+            "2) 현재 실행 중인 프로그램은 자동 종료됩니다.\n"
+            "3) 설치 과정에서 이전 버전을 제거한 뒤 새 버전을 설치합니다.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
         try:
-            launch_setup_and_exit(Path(setup_path))
+            # Start installer after a short delay, then quit this process immediately.
+            launch_setup_and_exit(Path(setup_path), delay_seconds=2)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "업데이트 실행 실패", str(exc))
             return
+        self._append_log("[업데이트] 설치 프로그램 예약됨 — 앱을 종료합니다.")
+        self.update_status_label.setText("업데이트 설치를 위해 종료합니다…")
         QApplication.instance().quit()  # type: ignore[union-attr]
 
     def _on_update_download_failed(self, err: str) -> None:

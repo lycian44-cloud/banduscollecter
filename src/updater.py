@@ -151,13 +151,26 @@ def download_setup(release: ReleaseInfo, *, download_dir: Path | None = None, on
     )
 
 
-def launch_setup_and_exit(setup_path: Path) -> None:
-    """Run the downloaded installer, then ask the current process to exit."""
+def launch_setup_and_exit(setup_path: Path, *, delay_seconds: int = 2) -> None:
+    """Schedule the installer to start shortly, so the running app can exit first.
+
+    The installer itself closes BandusCollector.exe and uninstalls the previous
+    version before copying new files.
+    """
     path = Path(setup_path).resolve()
     if not path.is_file():
         raise FileNotFoundError(str(path))
-    # Interactive installer so the user can confirm upgrade.
-    subprocess.Popen([str(path)], close_fds=True)
+    wait = max(1, int(delay_seconds))
+    # Use cmd delay so file locks are released after this process exits.
+    # CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS keep installer alive after quit.
+    creationflags = 0
+    if os.name == "nt":
+        creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10)
+    subprocess.Popen(
+        ["cmd.exe", "/c", f'timeout /t {wait} /nobreak >nul & start "" "{path}"'],
+        close_fds=True,
+        creationflags=creationflags,
+    )
 
 
 def check_for_update(current_version: str, repo: str | None = None) -> ReleaseInfo | None:
