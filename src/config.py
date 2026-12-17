@@ -112,7 +112,7 @@ def get_config_warnings(config: AppConfig) -> list[str]:
             "배포 환경에서는 '수동 로그인 → 세션 저장' 경로를 권장합니다."
         )
     if config.band_id in {"test-band", "your_band_id"}:
-        warnings.append("BAND_ID가 예시값입니다. 실제 밴드 ID로 바꿔주세요.")
+        warnings.append("BAND_ID가 플레이스홀더입니다. 실제 밴드 ID(예: 68854565)로 바꿔주세요.")
     if config.email and "@" not in config.email and not config.session_state_path.exists():
         warnings.append("BAND_EMAIL 형식이 이메일 주소가 아닐 수 있습니다. example@domain.com 형태를 권장합니다.")
     if not config.keywords:

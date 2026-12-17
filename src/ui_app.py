@@ -177,7 +177,7 @@ class MainWindow(QMainWindow):
     def _help(self) -> dict[str, str]:
         # 한 줄 요약 + 2~3줄 상세 (PyQt 전용)
         return {
-            "BAND_ID": "수집할 밴드의 숫자 ID\n밴드 주소의 /band/숫자/ 부분과 같아야 합니다.\n로그인/수집 모두 이 값으로 대상 밴드를 확인합니다.",
+            "BAND_ID": "수집할 밴드의 숫자 ID\n예: 68854565 (대한민국 구석구석)\n주소: www.band.us/band/68854565\n로그인/수집 모두 이 값으로 대상 밴드를 확인합니다.",
             "START_DATE": "수집 시작일(포함)\n이 날짜부터 작성된 게시글을 포함합니다.\n타임존은 TIMEZONE(기본 Asia/Seoul) 기준입니다.",
             "END_DATE": "수집 종료일(포함)\n이 날짜까지 작성된 게시글을 포함합니다.\n‘종료일=최신’이면 서버가 오늘 날짜로 자동 계산합니다.",
             "END_DATE_LATEST": "종료일을 오늘로 고정\n체크 시 END_DATE 입력이 비활성화되고 오늘로 계산됩니다.\n장기 수집 시 최신까지 자동 포함할 때 유용합니다.",
@@ -300,7 +300,7 @@ class MainWindow(QMainWindow):
         self.band_id_combo = QComboBox()
         self.band_id_combo.setEditable(True)
         self.band_id_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.band_id_combo.setPlaceholderText("예: 61114822 (Ace대청보안)")
+        self.band_id_combo.setPlaceholderText("예: 68854565 (대한민국 구석구석)")
         self.start_date_edit = QDateEdit(calendarPopup=True)
         self.end_date_edit = QDateEdit(calendarPopup=True)
         self.start_date_edit.setDisplayFormat("yyyy-MM-dd")

@@ -106,7 +106,7 @@ python -m src.tools.manual_login
 
 - 브라우저가 열리면 직접 로그인
 - 밴드 게시글 화면까지 이동
-- 주소창이 `https://www.band.us/band/61114822/post` 인지 확인
+- 주소창이 `https://www.band.us/band/68854565/post` 인지 확인
 - 터미널에서 Enter 입력 시 `BAND_SESSION_STATE_PATH`에 세션 저장
 - 세션 저장 후 브라우저는 기본적으로 유지되며, 브라우저 창에서 직접 닫을 때까지 유지
 - 이후 `python -m src.main` 실행 시 저장된 세션을 재사용
