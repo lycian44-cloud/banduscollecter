@@ -22,7 +22,8 @@ venv/
 
 # build artifacts
 dist/
-build/
+# Ignore PyInstaller build outputs, but keep packaging scripts tracked.
+build/*
 !build/windows/
 !build/windows/**
 out/
