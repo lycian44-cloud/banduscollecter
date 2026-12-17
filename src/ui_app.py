@@ -16,6 +16,8 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateEdit,
+    QDialog,
+    QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -25,6 +27,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QPlainTextEdit,
     QSpinBox,
+    QTextBrowser,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -284,12 +287,18 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
 
-        # Theme selector + update
+        # Theme selector + usage + contact + update
         theme_row = QHBoxLayout()
+        self.usage_btn = QPushButton("사용방법")
+        self.usage_btn.setToolTip("밴드 게시글 수집기 사용 안내를 엽니다.")
+        self.contact_btn = QPushButton("개발자문의")
+        self.contact_btn.setToolTip("개선 제안·오류 제보 안내를 엽니다.")
         self.theme_dark_checkbox = QCheckBox("다크 테마")
         self.update_check_btn = QPushButton("업데이트 확인")
         self.update_check_btn.setToolTip("GitHub Release에서 최신 설치본을 확인합니다.")
         self.update_status_label = QLabel(f"버전 v{APP_VERSION}")
+        theme_row.addWidget(self.usage_btn)
+        theme_row.addWidget(self.contact_btn)
         theme_row.addWidget(self.theme_dark_checkbox)
         theme_row.addStretch(1)
         theme_row.addWidget(self.update_status_label)
@@ -422,6 +431,8 @@ class MainWindow(QMainWindow):
         self.login_save_btn.clicked.connect(self._request_login_save)
         self.login_cancel_btn.clicked.connect(self._request_login_cancel)
         self.update_check_btn.clicked.connect(lambda: self._check_for_updates(manual=True))
+        self.usage_btn.clicked.connect(self._show_usage_guide)
+        self.contact_btn.clicked.connect(self._show_developer_contact)
 
         # Apply persisted theme
         saved_theme = str(self._settings.value("theme", "light"))
@@ -488,6 +499,108 @@ class MainWindow(QMainWindow):
             from PyQt6.QtCore import QTimer
 
             QTimer.singleShot(1500, lambda: self._check_for_updates(manual=False))
+
+    def _usage_guide_html(self) -> str:
+        return f"""
+        <h2>밴드 게시글 수집기 사용방법</h2>
+        <p>지정 기간의 네이버 Band 게시글을 수집해 엑셀로 저장합니다. (버전 v{APP_VERSION})</p>
+
+        <h3>1. 기본 준비</h3>
+        <ol>
+          <li><b>BAND_ID</b>를 입력합니다. 예: <code>68854565</code> (대한민국 구석구석)<br>
+              주소: <code>https://www.band.us/band/68854565</code></li>
+          <li><b>START_DATE</b> / <b>END_DATE</b>를 설정합니다. 종료일을 오늘로 두려면 「종료일=최신(오늘)」을 체크하세요.</li>
+          <li>필요하면 <b>KEYWORDS</b>, <b>AUTHORS</b>를 쉼표로 구분해 입력합니다. 비우면 해당 필터는 적용되지 않습니다.</li>
+        </ol>
+
+        <h3>2. 로그인 (권장)</h3>
+        <ol>
+          <li>상단의 <b>로그인 브라우저 열기</b>를 누릅니다.</li>
+          <li>열린 브라우저에서 Band에 직접 로그인한 뒤, 해당 밴드 게시글 목록까지 이동합니다.</li>
+          <li>주소창이 <code>.../band/숫자/post</code> 형태인지 확인한 다음 <b>세션 저장</b>을 누릅니다.</li>
+          <li>저장된 세션은 이후 수집에 재사용됩니다. (비밀번호를 프로그램에 저장하지 않는 방식)</li>
+        </ol>
+
+        <h3>3. 수집 실행</h3>
+        <ol>
+          <li>권장: <b>post_id 순차 감소로 수집</b>을 켭니다. (피드 점프로 인한 누락을 줄입니다)</li>
+          <li><b>수집 실행</b>을 누르면 로그가 아래에 표시됩니다.</li>
+          <li>완료되면 엑셀 리포트와 이미지가 결과 폴더에 저장됩니다. <b>결과 파일 폴더 열기</b>로 확인할 수 있습니다.</li>
+          <li><b>중지</b>는 현재 단계가 끝난 뒤 안전하게 반영됩니다.</li>
+        </ol>
+
+        <h3>4. 결과물</h3>
+        <ul>
+          <li>엑셀: <code>output/report_YYYYMMDD_YYYYMMDD.xlsx</code></li>
+          <li>이미지: <code>output/images/...</code></li>
+          <li>실행 로그: <code>output/run_log.txt</code></li>
+        </ul>
+
+        <h3>5. 팁</h3>
+        <ul>
+          <li>Band 페이지가 느리게 뜰 때는 잠시 기다려 주세요. 프로그램이 콘텐츠가 보일 때까지 대기합니다.</li>
+          <li>최신 설치본은 상단 <b>업데이트 확인</b>으로 받을 수 있습니다.</li>
+          <li>상세 문서: GitHub Release / README</li>
+        </ul>
+        """
+
+    def _show_usage_guide(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("사용방법")
+        dialog.resize(640, 560)
+        layout = QVBoxLayout(dialog)
+        browser = QTextBrowser()
+        browser.setOpenExternalLinks(True)
+        browser.setHtml(self._usage_guide_html())
+        layout.addWidget(browser)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+    def _developer_contact_html(self) -> str:
+        return f"""
+        <h2>개발자 문의 / Developer Contact</h2>
+        <p>버전 v{APP_VERSION}</p>
+
+        <h3>한국어</h3>
+        <p>프로그램 <b>개선 사항</b>이나 <b>오류 내용</b>을 전달하실 때는 아래 이메일로 연락 바랍니다.</p>
+        <p><b>이메일:</b> <a href="mailto:Lycian44@gmail.com">Lycian44@gmail.com</a></p>
+        <p>가능하면 아래 정보를 함께 보내 주세요.</p>
+        <ul>
+          <li>사용 중인 프로그램 버전</li>
+          <li>발생 시각과 진행하던 작업(로그인/수집 등)</li>
+          <li>오류 메시지 또는 화면 설명</li>
+          <li><code>output/run_log.txt</code> 내용(개인정보가 포함되지 않도록 확인 후)</li>
+        </ul>
+
+        <hr>
+
+        <h3>English</h3>
+        <p>For <b>improvement suggestions</b> or to report <b>errors/bugs</b>, please contact:</p>
+        <p><b>Email:</b> <a href="mailto:Lycian44@gmail.com">Lycian44@gmail.com</a></p>
+        <p>If possible, please include:</p>
+        <ul>
+          <li>App version you are using</li>
+          <li>When it happened and what you were doing (login, collect, etc.)</li>
+          <li>Error message or a short description of the screen</li>
+          <li><code>output/run_log.txt</code> (after removing any personal information)</li>
+        </ul>
+        """
+
+    def _show_developer_contact(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("개발자문의")
+        dialog.resize(560, 460)
+        layout = QVBoxLayout(dialog)
+        browser = QTextBrowser()
+        browser.setOpenExternalLinks(True)
+        browser.setHtml(self._developer_contact_html())
+        layout.addWidget(browser)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
 
     def _check_for_updates(self, *, manual: bool) -> None:
         if self._update_check_worker is not None and self._update_check_worker.isRunning():
