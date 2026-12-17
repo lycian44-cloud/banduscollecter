@@ -23,6 +23,8 @@ venv/
 # build artifacts
 dist/
 build/
+!build/windows/
+!build/windows/**
 out/
 artifacts/
 %OUT%

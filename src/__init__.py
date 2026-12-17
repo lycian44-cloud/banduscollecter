@@ -1,5 +1,3 @@
 # Band collector package
 
-__version__ = "0.1.1"
-
-__version__ = "0.1.9"
+__version__ = "0.1.10"

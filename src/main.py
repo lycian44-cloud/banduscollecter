@@ -27,6 +27,12 @@ def setup_logger(log_path: Path) -> logging.Logger:
 
 
 def main() -> None:
+    try:
+        from src.runtime_env import apply_runtime_env
+
+        apply_runtime_env()
+    except Exception:
+        pass
     config = load_config()
     logger = setup_logger(config.output_dir / "run_log.txt")
     result = run_collect({}, logger, config=config)

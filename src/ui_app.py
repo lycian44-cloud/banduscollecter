@@ -35,6 +35,7 @@ from src.config import load_config
 from src.main import setup_logger
 from src.runtime_env import apply_runtime_env
 from src.session_login import run_login_session_interactive
+from src.updater import check_for_update, download_setup, launch_setup_and_exit
 from src import __version__ as APP_VERSION
 
 
@@ -86,16 +87,54 @@ class CollectorWorker(QThread):
                 logging.getLogger("banduscollector").removeHandler(qt_handler)
 
 
+class UpdateCheckWorker(QThread):
+    found = pyqtSignal(object)  # ReleaseInfo | None
+    failed = pyqtSignal(str)
+
+    def __init__(self, current_version: str) -> None:
+        super().__init__()
+        self.current_version = current_version
+
+    def run(self) -> None:
+        try:
+            release = check_for_update(self.current_version)
+            self.found.emit(release)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
+
+
+class UpdateDownloadWorker(QThread):
+    progress = pyqtSignal(int, int)
+    done = pyqtSignal(str)
+    failed = pyqtSignal(str)
+
+    def __init__(self, release) -> None:
+        super().__init__()
+        self.release = release
+
+    def run(self) -> None:
+        try:
+            path = download_setup(
+                self.release,
+                on_progress=lambda done, total: self.progress.emit(int(done), int(total)),
+            )
+            self.done.emit(str(path))
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
+
+
 class LoginWorker(QThread):
     log = pyqtSignal(str)
     status = pyqtSignal(str)
-    finished = pyqtSignal(bool, str)
+    # Do not name this `finished` — that overrides QThread.finished and breaks callbacks.
+    login_finished = pyqtSignal(bool, str)
 
     def __init__(self, config) -> None:  # config: AppConfig
         super().__init__()
         self.config = config
         self._save_event = threading.Event()
         self._cancel_event = threading.Event()
+        self._last_error = ""
 
     def request_save(self) -> None:
         self._save_event.set()
@@ -114,14 +153,15 @@ class LoginWorker(QThread):
             )
             if ok:
                 self.status.emit("로그인: 저장됨")
-                self.finished.emit(True, str(self.config.session_state_path))
+                self.login_finished.emit(True, str(self.config.session_state_path))
             else:
                 self.status.emit("로그인: 취소됨")
-                self.finished.emit(False, "")
+                self.login_finished.emit(False, "")
         except Exception as exc:  # noqa: BLE001
+            self._last_error = str(exc)
             self.log.emit(f"[오류] {exc}")
             self.status.emit("로그인: 오류")
-            self.finished.emit(False, "")
+            self.login_finished.emit(False, "")
 
 
 class MainWindow(QMainWindow):
@@ -244,11 +284,16 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
 
-        # Theme selector
+        # Theme selector + update
         theme_row = QHBoxLayout()
         self.theme_dark_checkbox = QCheckBox("다크 테마")
+        self.update_check_btn = QPushButton("업데이트 확인")
+        self.update_check_btn.setToolTip("GitHub Release에서 최신 설치본을 확인합니다.")
+        self.update_status_label = QLabel(f"버전 v{APP_VERSION}")
         theme_row.addWidget(self.theme_dark_checkbox)
         theme_row.addStretch(1)
+        theme_row.addWidget(self.update_status_label)
+        theme_row.addWidget(self.update_check_btn)
         layout.addLayout(theme_row)
 
         form = QFormLayout()
@@ -376,6 +421,7 @@ class MainWindow(QMainWindow):
         self.login_open_btn.clicked.connect(self._start_login_browser)
         self.login_save_btn.clicked.connect(self._request_login_save)
         self.login_cancel_btn.clicked.connect(self._request_login_cancel)
+        self.update_check_btn.clicked.connect(lambda: self._check_for_updates(manual=True))
 
         # Apply persisted theme
         saved_theme = str(self._settings.value("theme", "light"))
@@ -433,6 +479,125 @@ class MainWindow(QMainWindow):
 
         # Login worker state
         self._login_worker: LoginWorker | None = None
+        self._update_check_worker: UpdateCheckWorker | None = None
+        self._update_download_worker: UpdateDownloadWorker | None = None
+        self._pending_release = None
+
+        # Optional startup update check (non-blocking).
+        if (os.getenv("UPDATE_CHECK_ON_START") or "true").strip().lower() in {"1", "true", "yes", "y", "on"}:
+            from PyQt6.QtCore import QTimer
+
+            QTimer.singleShot(1500, lambda: self._check_for_updates(manual=False))
+
+    def _check_for_updates(self, *, manual: bool) -> None:
+        if self._update_check_worker is not None and self._update_check_worker.isRunning():
+            if manual:
+                QMessageBox.information(self, "업데이트", "이미 업데이트 확인 중입니다.")
+            return
+        if self._update_download_worker is not None and self._update_download_worker.isRunning():
+            if manual:
+                QMessageBox.information(self, "업데이트", "이미 다운로드 중입니다.")
+            return
+
+        self.update_check_btn.setEnabled(False)
+        self.update_status_label.setText("업데이트 확인 중…")
+        if manual:
+            self._append_log("[업데이트] GitHub Release 확인 중…")
+
+        worker = UpdateCheckWorker(APP_VERSION)
+        self._update_check_worker = worker
+        worker.found.connect(lambda release: self._on_update_check_found(release, manual=manual))
+        worker.failed.connect(lambda err: self._on_update_check_failed(err, manual=manual))
+        worker.start()
+
+    @pyqtSlot(object)
+    def _on_update_check_found(self, release, *, manual: bool = True) -> None:
+        self.update_check_btn.setEnabled(True)
+        self._update_check_worker = None
+        if release is None:
+            self.update_status_label.setText(f"최신 버전입니다 (v{APP_VERSION})")
+            if manual:
+                QMessageBox.information(self, "업데이트", f"이미 최신 버전입니다.\n현재: v{APP_VERSION}")
+            return
+
+        self._pending_release = release
+        self.update_status_label.setText(f"새 버전 있음: v{release.version}")
+        self._append_log(f"[업데이트] 새 버전 발견: v{release.version} ({release.setup_name})")
+        detail = (release.body or "").strip()
+        if len(detail) > 600:
+            detail = detail[:600] + "…"
+        msg = (
+            f"새 버전 v{release.version} 이(가) 있습니다.\n"
+            f"현재: v{APP_VERSION}\n\n"
+            f"{detail}\n\n"
+            "지금 설치 파일을 내려받아 업데이트를 진행할까요?"
+        )
+        ans = QMessageBox.question(
+            self,
+            "업데이트 가능",
+            msg,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            self._start_update_download(release)
+
+    def _on_update_check_failed(self, err: str, *, manual: bool = True) -> None:
+        self.update_check_btn.setEnabled(True)
+        self._update_check_worker = None
+        self.update_status_label.setText(f"버전 v{APP_VERSION}")
+        self._append_log(f"[업데이트] 확인 실패: {err}")
+        if manual:
+            QMessageBox.warning(self, "업데이트 확인 실패", err)
+
+    def _start_update_download(self, release) -> None:
+        self.update_check_btn.setEnabled(False)
+        self.update_status_label.setText(f"다운로드 중… v{release.version}")
+        self._append_log(f"[업데이트] 다운로드 시작: {release.setup_url}")
+        worker = UpdateDownloadWorker(release)
+        self._update_download_worker = worker
+        worker.progress.connect(self._on_update_progress)
+        worker.done.connect(self._on_update_downloaded)
+        worker.failed.connect(self._on_update_download_failed)
+        worker.start()
+
+    @pyqtSlot(int, int)
+    def _on_update_progress(self, done: int, total: int) -> None:
+        if total > 0:
+            pct = int(done * 100 / total)
+            self.update_status_label.setText(f"다운로드 중… {pct}%")
+        else:
+            mb = done / (1024 * 1024)
+            self.update_status_label.setText(f"다운로드 중… {mb:.1f} MB")
+
+    @pyqtSlot(str)
+    def _on_update_downloaded(self, setup_path: str) -> None:
+        self._update_download_worker = None
+        self.update_check_btn.setEnabled(True)
+        self.update_status_label.setText("설치 프로그램 실행 준비")
+        self._append_log(f"[업데이트] 다운로드 완료: {setup_path}")
+        ans = QMessageBox.question(
+            self,
+            "업데이트 설치",
+            "설치 파일 다운로드가 완료되었습니다.\n설치 프로그램을 실행할까요?\n(설치 중에는 현재 프로그램을 종료하는 것이 안전합니다.)",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            launch_setup_and_exit(Path(setup_path))
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "업데이트 실행 실패", str(exc))
+            return
+        QApplication.instance().quit()  # type: ignore[union-attr]
+
+    def _on_update_download_failed(self, err: str) -> None:
+        self._update_download_worker = None
+        self.update_check_btn.setEnabled(True)
+        self.update_status_label.setText(f"버전 v{APP_VERSION}")
+        self._append_log(f"[업데이트] 다운로드 실패: {err}")
+        QMessageBox.warning(self, "업데이트 다운로드 실패", err)
 
     def _set_login_buttons(self, running: bool) -> None:
         self.login_open_btn.setEnabled(not running)
@@ -468,10 +633,11 @@ class MainWindow(QMainWindow):
         self._login_worker = LoginWorker(config)
         self._login_worker.log.connect(lambda m: self._append_log(f"[로그인] {m}"))
         self._login_worker.status.connect(self._set_login_status)
-        self._login_worker.finished.connect(self._on_login_finished)
+        self._login_worker.login_finished.connect(self._on_login_finished)
 
-        self._set_login_status("로그인: 브라우저 열림(대기)")
+        self._set_login_status("로그인: 브라우저 여는 중…")
         self._set_login_buttons(True)
+        self._append_log("[로그인] 브라우저 실행 요청")
         self._login_worker.start()
 
     def _request_login_save(self) -> None:
@@ -488,9 +654,20 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot(bool, str)
     def _on_login_finished(self, ok: bool, session_path: str) -> None:
+        err = ""
+        if self._login_worker is not None:
+            err = getattr(self._login_worker, "_last_error", "") or ""
         self._set_login_buttons(False)
         if ok and session_path:
             self._append_log(f"[로그인] 세션 저장 완료: {session_path}")
+        elif err:
+            QMessageBox.warning(
+                self,
+                "로그인 브라우저 오류",
+                "브라우저를 열지 못했습니다.\n\n"
+                f"{err}\n\n"
+                "해결: 프로젝트에서 `python -m playwright install chromium` 실행 후 다시 시도하세요.",
+            )
         self._login_worker = None
 
     def _on_end_date_latest_toggled(self, checked: bool) -> None:

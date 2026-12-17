@@ -44,13 +44,24 @@ def _default_app_data_dir(app_name: str = "BandusCollector") -> Path:
     return (Path(base) / app_name).resolve()
 
 
-def apply_runtime_env() -> None:
-    """Set environment variables for packaged (PyInstaller) runtime.
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
 
-    - Keep outputs out of Program Files by default.
-    - Make Playwright use bundled browsers folder for offline runs.
+
+def apply_runtime_env() -> None:
+    """Set environment variables for packaged / local runtime.
+
+    - Packaged: keep outputs out of Program Files; use bundled Playwright browsers.
+    - Local/dev: if browsers exist under ``.cache/playwright-browsers``, point Playwright there
+      so login/collect works without a second ``playwright install`` into %LOCALAPPDATA%.
     """
     if not _is_frozen():
+        if not (os.getenv("PLAYWRIGHT_BROWSERS_PATH") or "").strip():
+            local_browsers = _repo_root() / ".cache" / "playwright-browsers"
+            chrome = local_browsers / "chromium-1217" / "chrome-win64" / "chrome.exe"
+            # Also accept any chromium-* folder that already has chrome.exe.
+            if chrome.exists() or any(local_browsers.glob("chromium-*/chrome-win64/chrome.exe")):
+                os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(local_browsers.resolve())
         return
 
     exe_dir = _exe_dir()

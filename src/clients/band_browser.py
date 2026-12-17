@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -133,6 +134,16 @@ class BrowserAutomationClient:
         self.post_id_decrement_max_attempts = max(0, int(post_id_decrement_max_attempts))
         self.post_id_decrement_consecutive_fail = max(1, int(post_id_decrement_consecutive_fail))
         self.post_id_decrement_time_budget_seconds = max(30, int(post_id_decrement_time_budget_seconds))
+        # Slow Band SPA: wait for content, not just DOMContentLoaded.
+        self.navigation_timeout_ms = max(
+            5_000, int((os.getenv("BAND_NAVIGATION_TIMEOUT_MS") or "30000").strip() or "30000")
+        )
+        self.feed_ready_timeout_seconds = max(
+            3.0, float((os.getenv("BAND_FEED_READY_TIMEOUT_SECONDS") or "25").strip() or "25")
+        )
+        self.detail_ready_timeout_seconds = max(
+            3.0, float((os.getenv("BAND_DETAIL_READY_TIMEOUT_SECONDS") or "20").strip() or "20")
+        )
         self._playwright = None
         self._browser = None
         self._context = None
@@ -187,11 +198,17 @@ class BrowserAutomationClient:
 
         opened_with_session = self._try_open_posts(page, band_id)
         if not opened_with_session and has_saved_session:
-            page.goto(f"{self.base_url}/band/{band_id}/post", wait_until="domcontentloaded")
-            page.wait_for_timeout(2000)
-            self._dump_page_debug(page, "session_open_failed")
-            if self.default_run_mode in {"safe_manual", "strict_attach"}:
-                raise RuntimeError("저장 세션으로 대상 밴드에 접근하지 못했습니다. 수동 로그인으로 세션을 다시 저장하세요.")
+            # Retry once with a full ready-wait (Band SPA can be slow after cold start).
+            self._goto(page, f"{self.base_url}/band/{band_id}/post")
+            opened_with_session = self._wait_for_post_cards(page)
+            if not opened_with_session:
+                self._dump_page_debug(page, "session_open_failed")
+                if self.default_run_mode in {"safe_manual", "strict_attach"}:
+                    raise RuntimeError(
+                        "저장 세션으로 대상 밴드 게시글 목록을 불러오지 못했습니다. "
+                        f"(대기 {self.feed_ready_timeout_seconds:.0f}초 후에도 카드 없음) "
+                        "수동 로그인으로 세션을 다시 저장하거나 BAND_FEED_READY_TIMEOUT_SECONDS를 늘려보세요."
+                    )
         elif not opened_with_session:
             if self.default_run_mode == "strict_attach":
                 raise RuntimeError("strict_attach 모드에서는 자동 로그인을 시도하지 않습니다. 수동 로그인 세션이 필요합니다.")
@@ -200,9 +217,13 @@ class BrowserAutomationClient:
             else:
                 self._login(page)
                 self._save_session_state(self._context)
-                page.goto(f"{self.base_url}/band/{band_id}/post", wait_until="domcontentloaded")
-                page.wait_for_timeout(1500)
-                self._dump_page_debug(page, "after_login")
+                self._goto(page, f"{self.base_url}/band/{band_id}/post")
+                if not self._wait_for_post_cards(page):
+                    self._dump_page_debug(page, "after_login")
+                    raise RuntimeError(
+                        "로그인 후 밴드 게시글 목록을 불러오지 못했습니다. "
+                        f"(대기 {self.feed_ready_timeout_seconds:.0f}초 후에도 카드 없음)"
+                    )
 
         if self.collect_mode in {"modal", "hybrid", "manual"}:
             posts = self._collect_via_modal(page, band_id)
@@ -387,7 +408,7 @@ class BrowserAutomationClient:
 
                 detail_page = page.context.new_page()
                 try:
-                    resp = detail_page.goto(url, wait_until="domcontentloaded", timeout=12000)
+                    resp = self._goto(detail_page, url)
                     status = resp.status if resp is not None else None
                     if status == 404:
                         self.last_gap_probe_not_found += 1
@@ -502,10 +523,13 @@ class BrowserAutomationClient:
         self.shutdown()
         self._init_runtime()
         feed = self._context.new_page()
-        opened = self._try_open_posts(feed, band_id)
-        if not opened:
-            feed.goto(f"{self.base_url}/band/{band_id}/post", wait_until="domcontentloaded")
-            feed.wait_for_timeout(2000)
+        if not self._try_open_posts(feed, band_id):
+            self._goto(feed, f"{self.base_url}/band/{band_id}/post")
+            if not self._wait_for_post_cards(feed):
+                self._logger.warning(
+                    "playwright recovery: feed still empty after %ss",
+                    self.feed_ready_timeout_seconds,
+                )
         if self.session_state_path:
             try:
                 self._save_session_state(self._context)
@@ -938,8 +962,7 @@ class BrowserAutomationClient:
                     rounds,
                 )
                 try:
-                    page.goto(f"{self.base_url}/band/{band_id}/post", wait_until="domcontentloaded")
-                    page.wait_for_timeout(1500)
+                    self._goto(page, f"{self.base_url}/band/{band_id}/post")
                     self._ensure_post_cards_loaded(page, target_count=1)
                     # After reload, jump scroll a bit to re-trigger lazy load.
                     self._kick_scroll(page)
@@ -1043,8 +1066,7 @@ class BrowserAutomationClient:
                     rounds,
                 )
                 try:
-                    page.goto(f"{self.base_url}/band/{band_id}/post", wait_until="domcontentloaded")
-                    page.wait_for_timeout(1500)
+                    self._goto(page, f"{self.base_url}/band/{band_id}/post")
                     self._ensure_post_cards_loaded(page, target_count=1)
                     self._kick_scroll(page)
                     page.wait_for_timeout(900)
@@ -1517,8 +1539,8 @@ class BrowserAutomationClient:
     def _peek_post_created_at(self, page, url: str) -> datetime | None:
         detail_page = page.context.new_page()
         try:
-            detail_page.goto(url, wait_until="domcontentloaded", timeout=12000)
-            detail_page.wait_for_timeout(800)
+            self._goto(detail_page, url)
+            self._wait_for_detail_ready(detail_page)
             root = detail_page.locator("body")
             created_text = self._extract_post_created_text(root)
             return self._parse_absolute_datetime_or_none(created_text)
@@ -1555,15 +1577,15 @@ class BrowserAutomationClient:
     def _build_post_from_detail_page(self, page, post_url: str, band_id: str, index: int) -> Post:
         detail_page = page.context.new_page()
         try:
-            detail_page.goto(post_url, wait_until="domcontentloaded", timeout=12000)
-            detail_page.wait_for_timeout(1000)
+            self._goto(detail_page, post_url)
 
             # Guard: ensure we actually landed on the requested post detail page.
             # Deleted/private posts can redirect to the band feed (latest post), which would
             # incorrectly attach newest content to the missing post_id.
+            # Wait briefly for SPA URL settle before treating temporary feed URL as failure.
             expected_match = re.search(r"/band/(\d+)/post/(\d+)", urlparse(post_url).path)
             expected_post_id = expected_match.group(2) if expected_match else ""
-            landed = (detail_page.url or "").strip()
+            landed = self._wait_for_detail_url(detail_page, band_id=band_id, expected_post_id=expected_post_id)
             landed_match = re.search(r"/band/(\d+)/post/(\d+)", urlparse(landed).path)
             if not landed_match or landed_match.group(1) != band_id:
                 raise RuntimeError(f"post detail redirect/mismatch: expected band={band_id} url={post_url} landed={landed}")
@@ -1574,6 +1596,7 @@ class BrowserAutomationClient:
             if re.search(r"/band/\d+/post/?$", urlparse(landed).path.rstrip("/")):
                 raise RuntimeError(f"post detail redirect to feed: expected post={expected_post_id} landed={landed}")
 
+            self._wait_for_detail_ready(detail_page)
             root = detail_page.locator("body")
             post_id_match = re.search(r"/post/(\d+)", post_url)
             post_id = post_id_match.group(1) if post_id_match else f"browser_{index}"
@@ -1621,6 +1644,11 @@ class BrowserAutomationClient:
 
     def _ensure_post_cards_loaded(self, page, target_count: int, max_scrolls: int = 80) -> bool:
         if target_count <= 0:
+            return True
+        # First wait for SPA to render at least one card before scrolling.
+        if not self._wait_for_post_cards(page, min_count=1):
+            return False
+        if self._locate_post_elements(page).count() >= target_count:
             return True
         stable_rounds = 0
         prev_count = -1
@@ -1999,8 +2027,8 @@ class BrowserAutomationClient:
         comments: list[Comment] = []
         try:
             detail_page = page.context.new_page()
-            detail_page.goto(post_url, wait_until="domcontentloaded", timeout=15000)
-            detail_page.wait_for_timeout(1200)
+            self._goto(detail_page, post_url)
+            self._wait_for_detail_ready(detail_page)
             root = detail_page.locator("body")
             self._expand_comment_area(root)
             parsed, _, _ = self._extract_comments(root, post_id)
@@ -2074,12 +2102,75 @@ class BrowserAutomationClient:
         self.session_state_path.parent.mkdir(parents=True, exist_ok=True)
         context.storage_state(path=str(self.session_state_path))
 
+    def _goto(self, page, url: str, *, wait_until: str = "domcontentloaded"):
+        return page.goto(url, wait_until=wait_until, timeout=self.navigation_timeout_ms)
+
+    def _wait_for_post_cards(self, page, *, timeout_seconds: float | None = None, min_count: int = 1) -> bool:
+        """Poll until feed post cards are present (Band SPA often needs several seconds)."""
+        timeout = self.feed_ready_timeout_seconds if timeout_seconds is None else float(timeout_seconds)
+        end_at = time.time() + max(0.5, timeout)
+        while time.time() < end_at:
+            try:
+                if self._locate_post_elements(page).count() >= min_count:
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+            page.wait_for_timeout(400)
+        try:
+            return self._locate_post_elements(page).count() >= min_count
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _wait_for_detail_url(self, page, *, band_id: str, expected_post_id: str = "") -> str:
+        """Wait for SPA URL to settle on the expected post detail path."""
+        end_at = time.time() + self.detail_ready_timeout_seconds
+        last = (page.url or "").strip()
+        while time.time() < end_at:
+            last = (page.url or "").strip()
+            match = re.search(r"/band/(\d+)/post/(\d+)", urlparse(last).path)
+            if match and match.group(1) == band_id and (not expected_post_id or match.group(2) == expected_post_id):
+                return last
+            # Login redirect is immediate failure.
+            lower = last.lower()
+            if "auth.band.us" in lower or "/login" in lower:
+                return last
+            page.wait_for_timeout(300)
+        return last
+
+    def _wait_for_detail_ready(self, page) -> None:
+        """Wait for post detail content markers after navigation."""
+        selectors = [
+            ".postWriterInfoWrap",
+            "[data-viewname='DPostView']",
+            *list(self.content_selectors[:3]),
+            *list(self.author_selectors[:2]),
+        ]
+        end_at = time.time() + self.detail_ready_timeout_seconds
+        while time.time() < end_at:
+            for selector in selectors:
+                try:
+                    loc = page.locator(selector)
+                    if loc.count() <= 0:
+                        continue
+                    text = (loc.first.text_content() or "").strip()
+                    if text or selector.startswith("[data-viewname"):
+                        return
+                except Exception:  # noqa: BLE001
+                    continue
+            page.wait_for_timeout(300)
+
     def _try_open_posts(self, page, band_id: str) -> bool:
         target_url = f"{self.base_url}/band/{band_id}/post"
-        page.goto(target_url, wait_until="domcontentloaded")
-        page.wait_for_timeout(1200)
+        self._goto(page, target_url)
         self._assert_current_band(page, band_id, "start_url_mismatch")
-        return self._locate_post_elements(page).count() > 0
+        ready = self._wait_for_post_cards(page)
+        if not ready:
+            self._logger.warning(
+                "feed ready timeout: no post cards within %ss (url=%s)",
+                self.feed_ready_timeout_seconds,
+                page.url,
+            )
+        return ready
 
     @staticmethod
     def _extract_band_candidates_from_page(page) -> list[str]:
