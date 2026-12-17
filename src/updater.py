@@ -157,33 +157,44 @@ def launch_setup_and_exit(setup_path: Path, *, delay_seconds: int = 2) -> None:
     The installer itself closes BandusCollector.exe and uninstalls the previous
     version before copying new files.
     """
+    import base64
+
     path = Path(setup_path).resolve()
     if not path.is_file():
         raise FileNotFoundError(str(path))
-    wait = max(1, int(delay_seconds))
-    # Do NOT use `cmd /c start "" "path"` via argv list: list2cmdline mangles the
-    # empty window-title quotes and Windows tries to run "\\" (shown as ₩₩).
-    # PowerShell Start-Process keeps Unicode paths intact and survives app exit.
+    wait = max(0, int(delay_seconds))
+
+    # Most reliable on Windows: start the .exe via ShellExecute (os.startfile).
+    # Optional short delay runs in a detached PowerShell -EncodedCommand so no
+    # cmd `start ""` quoting and no -WindowStyle argv confusion (seen as \\W / ₩₩).
+    if wait <= 0:
+        os.startfile(str(path))  # type: ignore[attr-defined]
+        return
+
     path_lit = json.dumps(str(path))
-    ps = f"Start-Sleep -Seconds {wait}; Start-Process -FilePath {path_lit}"
+    ps = f"Start-Sleep -Seconds {wait}; Start-Process -LiteralPath {path_lit}"
+    encoded = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
     creationflags = 0
     if os.name == "nt":
         # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         creationflags = 0x00000008 | 0x00000200
     subprocess.Popen(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            ps,
-        ],
+        ["powershell.exe", "-NoProfile", "-EncodedCommand", encoded],
         close_fds=True,
         creationflags=creationflags,
     )
+
+
+def open_setup_folder(setup_path: Path) -> None:
+    path = Path(setup_path).resolve()
+    folder = path.parent if path.exists() else path.parent
+    try:
+        if path.is_file():
+            subprocess.Popen(["explorer", "/select,", str(path)])
+        else:
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+    except Exception:
+        os.startfile(str(folder))  # type: ignore[attr-defined]
 
 
 def check_for_update(current_version: str, repo: str | None = None) -> ReleaseInfo | None:

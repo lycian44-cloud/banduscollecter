@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
-from PyQt6.QtCore import QDate, QThread, Qt, pyqtSignal
+from PyQt6.QtCore import QDate, QEvent, QThread, Qt, pyqtSignal
 from PyQt6.QtCore import pyqtSlot
 from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import (
@@ -35,12 +35,19 @@ from PyQt6.QtWidgets import (
 
 from src.collect_pipeline import run_collect
 from src.config import load_config
+from src.easter_egg import open_easter_egg_game
 from src.i18n import available_languages, get_language, is_rtl, set_language, t
 from src.i18n.guides import developer_contact_html, usage_guide_html
 from src.main import setup_logger
 from src.runtime_env import apply_runtime_env
 from src.session_login import run_login_session_interactive
-from src.updater import check_for_update, download_setup, launch_setup_and_exit, open_release_page
+from src.updater import (
+    check_for_update,
+    download_setup,
+    launch_setup_and_exit,
+    open_release_page,
+    open_setup_folder,
+)
 from src import __version__ as APP_VERSION
 
 
@@ -338,6 +345,9 @@ class MainWindow(QMainWindow):
             self.lang_combo.setCurrentIndex(idx)
         self.update_check_btn = QPushButton(t("btn.update"))
         self.update_status_label = QLabel(t("label.version", version=APP_VERSION))
+        # Hidden easter egg: click the version label several times (no cursor/tooltip hint).
+        self._egg_click_times: list[float] = []
+        self.update_status_label.installEventFilter(self)
         theme_row.addWidget(self.usage_btn)
         theme_row.addWidget(self.contact_btn)
         theme_row.addWidget(self.theme_dark_checkbox)
@@ -528,6 +538,23 @@ class MainWindow(QMainWindow):
             from PyQt6.QtCore import QTimer
 
             QTimer.singleShot(1500, lambda: self._check_for_updates(manual=False))
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if watched is getattr(self, "update_status_label", None) and event.type() == QEvent.Type.MouseButtonPress:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._on_secret_version_click()
+            return False
+        return super().eventFilter(watched, event)
+
+    def _on_secret_version_click(self) -> None:
+        import time
+
+        now = time.monotonic()
+        self._egg_click_times = [t0 for t0 in self._egg_click_times if now - t0 < 2.8]
+        self._egg_click_times.append(now)
+        if len(self._egg_click_times) >= 7:
+            self._egg_click_times.clear()
+            open_easter_egg_game(self)
 
     def _on_language_changed(self, _index: int = 0) -> None:
         if not getattr(self, "_lang_ready", False):
@@ -720,20 +747,31 @@ class MainWindow(QMainWindow):
         self.update_check_btn.setEnabled(True)
         self.update_status_label.setText(t("msg.update_ready_install"))
         self._append_log(f"[Update] {setup_path}")
-        ans = QMessageBox.question(
-            self,
-            t("msg.update_install_title"),
-            t("msg.update_install_body"),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if ans != QMessageBox.StandardButton.Yes:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(t("msg.update_install_title"))
+        box.setText(t("msg.update_install_body"))
+        box.setInformativeText(setup_path)
+        install_btn = box.addButton(t("msg.yes"), QMessageBox.ButtonRole.AcceptRole)
+        folder_btn = box.addButton(t("msg.open_setup_folder"), QMessageBox.ButtonRole.ActionRole)
+        box.addButton(t("msg.no"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is folder_btn:
+            open_setup_folder(Path(setup_path))
+            return
+        if clicked is not install_btn:
             return
         try:
             # Start installer after a short delay, then quit this process immediately.
             launch_setup_and_exit(Path(setup_path), delay_seconds=2)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, t("msg.update_launch_failed"), str(exc))
+            open_setup_folder(Path(setup_path))
+            QMessageBox.warning(
+                self,
+                t("msg.update_launch_failed"),
+                f"{exc}\n\n{setup_path}",
+            )
             return
         self._append_log("[Update] installer scheduled — quitting")
         self.update_status_label.setText(t("msg.update_quitting"))

@@ -384,6 +384,14 @@ STRINGS: dict[str, dict[str, str]] = {
         ar="فتح صفحة الإصدار", id="Buka halaman Release", mn="Release хуудас нээх",
         th="เปิดหน้า Release",
     ),
+    "msg.open_setup_folder": _e(
+        ko="설치 파일 폴더 열기", en="Open setup folder", ja="セットアップフォルダを開く",
+        fr="Ouvrir le dossier d'installation", de="Setup-Ordner öffnen",
+        ru="Открыть папку установщика", es="Abrir carpeta del instalador",
+        pt="Abrir pasta do instalador", zh="打开安装文件文件夹",
+        ar="فتح مجلد ملف التثبيت", id="Buka folder installer",
+        mn="Суулгацын хавтас нээх", th="เปิดโฟลเดอร์ไฟล์ติดตั้ง",
+    ),
     "msg.yes": _e(ko="예", en="Yes", ja="はい", fr="Oui", de="Ja", ru="Да", es="Sí", pt="Sim", zh="是", ar="نعم", id="Ya", mn="Тийм", th="ใช่"),
     "msg.no": _e(ko="아니오", en="No", ja="いいえ", fr="Non", de="Nein", ru="Нет", es="No", pt="Não", zh="否", ar="لا", id="Tidak", mn="Үгүй", th="ไม่"),
     "tip.usage": _e(
