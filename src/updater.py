@@ -151,38 +151,78 @@ def download_setup(release: ReleaseInfo, *, download_dir: Path | None = None, on
     )
 
 
-def launch_setup_and_exit(setup_path: Path, *, delay_seconds: int = 2) -> None:
-    """Schedule the installer to start shortly, so the running app can exit first.
+def _stable_setup_copy(setup_path: Path) -> Path:
+    """Copy installer under %LOCALAPPDATA%\\BandusCollector\\updates for a stable path."""
+    import shutil
 
-    The installer itself closes BandusCollector.exe and uninstalls the previous
-    version before copying new files.
+    path = Path(setup_path).resolve()
+    base = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "BandusCollector" / "updates"
+    base.mkdir(parents=True, exist_ok=True)
+    dest = base / path.name
+    try:
+        if path != dest:
+            shutil.copy2(path, dest)
+        return dest
+    except OSError:
+        return path
+
+
+def launch_setup_and_exit(setup_path: Path, *, delay_seconds: int = 0) -> None:
+    """Start the installer, then the caller should quit the app.
+
+    Prefer immediate ShellExecute/os.startfile. The Inno installer uses
+    CloseApplications, so a delayed PowerShell helper is unnecessary and was
+    unreliable (app quit with no installer UI).
     """
-    import base64
-
     path = Path(setup_path).resolve()
     if not path.is_file():
         raise FileNotFoundError(str(path))
-    wait = max(0, int(delay_seconds))
+    launch_path = _stable_setup_copy(path)
 
-    # Most reliable on Windows: start the .exe via ShellExecute (os.startfile).
-    # Optional short delay runs in a detached PowerShell -EncodedCommand so no
-    # cmd `start ""` quoting and no -WindowStyle argv confusion (seen as \\W / ₩₩).
-    if wait <= 0:
-        os.startfile(str(path))  # type: ignore[attr-defined]
-        return
-
-    path_lit = json.dumps(str(path))
-    ps = f"Start-Sleep -Seconds {wait}; Start-Process -LiteralPath {path_lit}"
-    encoded = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
-    creationflags = 0
+    launched = False
     if os.name == "nt":
-        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        creationflags = 0x00000008 | 0x00000200
-    subprocess.Popen(
-        ["powershell.exe", "-NoProfile", "-EncodedCommand", encoded],
-        close_fds=True,
-        creationflags=creationflags,
-    )
+        try:
+            import ctypes
+
+            # > 32 means success for ShellExecuteW
+            rc = int(
+                ctypes.windll.shell32.ShellExecuteW(
+                    None,
+                    "open",
+                    str(launch_path),
+                    None,
+                    str(launch_path.parent),
+                    1,
+                )
+            )
+            launched = rc > 32
+        except Exception:
+            launched = False
+
+    if not launched:
+        try:
+            os.startfile(str(launch_path))  # type: ignore[attr-defined]
+            launched = True
+        except Exception:
+            launched = False
+
+    if not launched:
+        # Last resort: break away from any job object and run via cmd.
+        wait = max(1, int(delay_seconds) or 1)
+        bat = launch_path.parent / "_run_update.cmd"
+        bat.write_text(
+            "@echo off\r\n"
+            f"timeout /t {wait} /nobreak >nul\r\n"
+            f'start "" "{launch_path}"\r\n',
+            encoding="utf-8",
+        )
+        creationflags = 0x00000008 | 0x00000200 | 0x01000000  # DETACHED|NEW_GROUP|BREAKAWAY
+        subprocess.Popen(
+            ["cmd.exe", "/c", str(bat)],
+            cwd=str(launch_path.parent),
+            close_fds=False,
+            creationflags=creationflags,
+        )
 
 
 def open_setup_folder(setup_path: Path) -> None:

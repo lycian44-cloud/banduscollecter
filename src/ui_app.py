@@ -763,8 +763,9 @@ class MainWindow(QMainWindow):
         if clicked is not install_btn:
             return
         try:
-            # Start installer after a short delay, then quit this process immediately.
-            launch_setup_and_exit(Path(setup_path), delay_seconds=2)
+            # Start installer first (ShellExecute). Quit shortly after so the
+            # child process is not torn down with an immediate process exit.
+            launch_setup_and_exit(Path(setup_path), delay_seconds=0)
         except Exception as exc:  # noqa: BLE001
             open_setup_folder(Path(setup_path))
             QMessageBox.warning(
@@ -773,9 +774,12 @@ class MainWindow(QMainWindow):
                 f"{exc}\n\n{setup_path}",
             )
             return
-        self._append_log("[Update] installer scheduled — quitting")
+        self._append_log("[Update] installer launched — quitting")
         self.update_status_label.setText(t("msg.update_quitting"))
-        QApplication.instance().quit()  # type: ignore[union-attr]
+        from PyQt6.QtCore import QTimer
+
+        app = QApplication.instance()
+        QTimer.singleShot(700, app.quit)  # type: ignore[union-attr]
 
     def _on_update_download_failed(self, err: str) -> None:
         self._update_download_worker = None
