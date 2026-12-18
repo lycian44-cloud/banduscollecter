@@ -3,7 +3,7 @@
 지정 기간 내 네이버 Band 게시글을 수집해 엑셀 파일로 저장합니다.
 필터 조건은 `작성자 + 키워드` 조합을 사용하며, 사진 로컬 다운로드 경로와 댓글도 함께 정리합니다.
 
-- **버전**: `v0.1.18`
+- **버전**: `v0.1.19`
 - **Release**: `https://github.com/lycian44-cloud/banduscollecter/releases/tag/v0.1.18`
 - **변경 이력**: `CHANGELOG.md`
 - **업데이트**: 앱의 「업데이트 확인」으로 GitHub Release 설치본을 내려받아 업그레이드할 수 있습니다.
@@ -81,6 +81,9 @@ PyQt (`python -m src.ui_app`) 사용 시:
 - `BAND_ID`, 기간, 키워드/작성자, `MODAL_MAX_POSTS`(또는 기간 완전 수집 시 안전 상한 `FEED_COLLECT_MAX_URLS`) 등을 입력 후 `수집 실행`
 - 실행 로그와 완료된 리포트 경로를 UI에서 바로 확인
 - `중지`는 현재 단계가 끝나면 반영되는 안전 중지 방식
+- 숨김 미니게임: 상단 버전 라벨을 짧게 여러 번 클릭하면 4종 게임과 온라인 상위 10위 순위를 열 수 있습니다.
+  - Green Catch / Red Dodge / Tap Rush / 잿길의 노래(이야기와 여섯 전투의 턴제 전술)
+  - 점수판 주소는 기본 공유 저장소를 쓰며, `MINIGAME_LEADERBOARD_URL`로 검증 API 주소를 바꿀 수 있습니다. 웹 대시보드(`python -m src.web`)가 켜져 있으면 이름·점수 검증 후 상위 10개만 저장합니다.
 
 브라우저를 실행 후에도 유지하려면:
 - `.env`에서 `SESSION_MODE=keep_playwright_open`

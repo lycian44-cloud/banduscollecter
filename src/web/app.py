@@ -18,6 +18,7 @@ from src.collect_pipeline import run_collect
 from src.config import load_config
 from src.env_merge import apply_updates_to_environ, default_dotenv_path, merge_env_file
 from src.main import setup_logger
+from src.minigames.leaderboard import HybridScoreStore, LeaderboardService, validate_game_id
 from src.session_login import run_login_session_interactive
 from src.telegram_notify import send_telegram_with_credentials
 
@@ -134,6 +135,39 @@ def create_app() -> FastAPI:
     @app.get("/api/health/")
     async def health() -> dict[str, Any]:
         return {"ok": True, "service": "bandus-dashboard", "login_routes": True}
+
+    leaderboard = LeaderboardService(HybridScoreStore())
+
+    @app.get("/api/minigames/scores/{game_id}")
+    @app.get("/api/minigames/scores/{game_id}/")
+    async def minigame_scores(game_id: str) -> dict[str, Any]:
+        try:
+            gid = validate_game_id(game_id)
+            scores = await asyncio.to_thread(leaderboard.top, gid)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"리더보드를 불러오지 못했습니다: {exc}") from exc
+        return {"ok": True, "game": gid, "scores": scores}
+
+    @app.post("/api/minigames/scores")
+    @app.post("/api/minigames/scores/")
+    async def minigame_submit(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(400, "JSON object required")
+        try:
+            result = await asyncio.to_thread(
+                leaderboard.submit,
+                str(body.get("game") or ""),
+                str(body.get("name") or ""),
+                body.get("score"),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"점수를 저장하지 못했습니다: {exc}") from exc
+        return result
 
     @app.get("/")
     async def index() -> FileResponse:

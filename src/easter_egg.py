@@ -3,17 +3,24 @@ from __future__ import annotations
 import math
 import random
 
-from PyQt6.QtCore import QRectF, Qt, QTimer
+from PyQt6.QtCore import QRectF, QSettings, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
+
+from src.minigames.catalog import GAMES
+from src.minigames.leaderboard import fetch_scores, submit_score, validate_name
+from src.minigames.tactics.widget import AshRoadPanel
 
 _GREEN = QColor("#00C73C")
 _BG = QColor("#12161c")
@@ -134,6 +141,14 @@ class _BandCatchCanvas(QWidget):
         if not self._running:
             _overlay_game_over(p, self.rect(), self._score)
 
+    @property
+    def score(self) -> int:
+        return int(self._score)
+
+    @property
+    def finished(self) -> bool:
+        return not self._running
+
 
 class _DodgeCanvas(QWidget):
     """Move left/right and dodge falling red hazards; grab green bonuses."""
@@ -241,6 +256,14 @@ class _DodgeCanvas(QWidget):
         p.drawText(self.width() - 88, 22, f"♥ {self._lives}")
         if not self._running:
             _overlay_game_over(p, self.rect(), self._score)
+
+    @property
+    def score(self) -> int:
+        return int(self._score)
+
+    @property
+    def finished(self) -> bool:
+        return not self._running
 
 
 class _TapRushCanvas(QWidget):
@@ -357,12 +380,31 @@ class _TapRushCanvas(QWidget):
         if not self._running:
             _overlay_game_over(p, self.rect(), self._score)
 
+    @property
+    def score(self) -> int:
+        return int(self._score)
+
+    @property
+    def finished(self) -> bool:
+        return not self._running
+
+
+_GAME_IDS = {
+    1: "green_catch",
+    2: "red_dodge",
+    3: "tap_rush",
+    4: "ash_road",
+}
+
 
 class EasterEggGameDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("…")
         self.setModal(True)
+        self._settings = QSettings("banduscollecter", "minigames")
+        self._game_key = "green_catch"
+        self._submitted = False
         self._stack = QStackedWidget(self)
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
@@ -384,6 +426,7 @@ class EasterEggGameDialog(QDialog):
             ("1  Green Catch", "떨어지는 구슬 받기  ·  마우스/←→", 1),
             ("2  Red Dodge", "빨간 장애물 피하기  ·  초록은 보너스", 2),
             ("3  Tap Rush", "초록 타겟 클릭  ·  놓치면 미스", 3),
+            ("4  잿길의 노래", "턴제 전술 원정  ·  이야기와 여섯 전투", 4),
         ]
         for label, tip, gid in games:
             btn = QPushButton(label)
@@ -400,6 +443,15 @@ class EasterEggGameDialog(QDialog):
             tip_lab.setStyleSheet("color:#6b7380;font-size:11px;padding-left:4px;padding-bottom:6px;")
             menu_layout.addWidget(tip_lab)
 
+        board_btn = QPushButton("온라인 순위 보기")
+        board_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        board_btn.setStyleSheet(
+            "QPushButton{background:#1b222c;color:#e8eef5;border:1px solid #2c3644;"
+            "border-radius:8px;padding:10px 14px;text-align:left;font-size:13px;}"
+            "QPushButton:hover{border-color:#00C73C;color:#00C73C;}"
+        )
+        board_btn.clicked.connect(self._show_leaderboard)
+        menu_layout.addWidget(board_btn)
         menu_layout.addStretch(1)
         self._stack.addWidget(menu)  # index 0
 
@@ -422,11 +474,72 @@ class EasterEggGameDialog(QDialog):
         self._game_layout.addLayout(top)
         self._canvas_host = QVBoxLayout()
         self._game_layout.addLayout(self._canvas_host)
+
+        score_row = QHBoxLayout()
+        self._name_edit = QLineEdit()
+        self._name_edit.setPlaceholderText("이름 (최대 16자)")
+        self._name_edit.setMaxLength(16)
+        saved = str(self._settings.value("player_name", "") or "")
+        if saved:
+            self._name_edit.setText(saved)
+        self._name_edit.setStyleSheet(
+            "QLineEdit{background:#1b222c;color:#e8eef5;border:1px solid #2c3644;border-radius:6px;padding:6px;}"
+        )
+        self._submit_btn = QPushButton("점수 등록")
+        self._submit_btn.setEnabled(False)
+        self._submit_btn.setStyleSheet(
+            "QPushButton{background:#1b222c;color:#e8eef5;border:1px solid #2c3644;"
+            "border-radius:6px;padding:6px 10px;}"
+            "QPushButton:hover{border-color:#00C73C;color:#00C73C;}"
+            "QPushButton:disabled{color:#6b7380;}"
+        )
+        self._submit_btn.clicked.connect(self._submit_current_score)
+        self._score_status = QLabel("게임이 끝나면 이름을 넣고 점수를 등록하세요.")
+        self._score_status.setStyleSheet("color:#8a93a3;font-size:11px;")
+        score_row.addWidget(self._name_edit, 1)
+        score_row.addWidget(self._submit_btn)
+        self._game_layout.addLayout(score_row)
+        self._game_layout.addWidget(self._score_status)
         self._stack.addWidget(self._game_page)  # index 1
+
+        board = QWidget()
+        board_layout = QVBoxLayout(board)
+        board_top = QHBoxLayout()
+        board_back = QPushButton("← 선택")
+        board_back.setFixedWidth(72)
+        board_back.setStyleSheet(
+            "QPushButton{background:transparent;color:#8a93a3;border:none;}"
+            "QPushButton:hover{color:#00C73C;}"
+        )
+        board_back.clicked.connect(self._back_to_menu)
+        self._board_game = QComboBox()
+        for gid, spec in GAMES.items():
+            self._board_game.addItem(str(spec["title"]), gid)
+        self._board_game.currentIndexChanged.connect(self._reload_leaderboard)
+        refresh = QPushButton("새로고침")
+        refresh.clicked.connect(self._reload_leaderboard)
+        board_top.addWidget(board_back)
+        board_top.addWidget(self._board_game, 1)
+        board_top.addWidget(refresh)
+        board_layout.addLayout(board_top)
+        self._board_list = QListWidget()
+        self._board_list.setStyleSheet(
+            "QListWidget{background:#12161c;color:#e8eef5;border:1px solid #2c3644;}"
+        )
+        board_layout.addWidget(self._board_list)
+        self._board_status = QLabel("")
+        self._board_status.setStyleSheet("color:#8a93a3;font-size:11px;")
+        board_layout.addWidget(self._board_status)
+        self._stack.addWidget(board)  # index 2
+
         self._canvas: QWidget | None = None
+        self._watch = QTimer(self)
+        self._watch.timeout.connect(self._poll_finished)
         self._stack.setCurrentIndex(0)
+        self.resize(460, 620)
 
     def _clear_canvas(self) -> None:
+        self._watch.stop()
         if self._canvas is not None:
             self._canvas_host.removeWidget(self._canvas)
             self._canvas.deleteLater()
@@ -434,26 +547,102 @@ class EasterEggGameDialog(QDialog):
 
     def _back_to_menu(self) -> None:
         self._clear_canvas()
+        self.resize(460, 620)
         self._stack.setCurrentIndex(0)
 
     def _start_game(self, game_id: int) -> None:
         self._clear_canvas()
+        self._submitted = False
+        self._submit_btn.setEnabled(False)
+        self._score_status.setText("게임이 끝나면 이름을 넣고 점수를 등록하세요.")
         hints = {
             1: "마우스 / ← →   ·   SPACE 재시작",
             2: "마우스 / ← →   ·   초록=+2  ·   SPACE 재시작",
             3: "클릭으로 타겟 제거  ·   SPACE 재시작",
+            4: "이야기 진행 후 이동·공격  ·  진창·숲·능선이 전술을 바꿉니다",
         }
         factories = {
             1: _BandCatchCanvas,
             2: _DodgeCanvas,
             3: _TapRushCanvas,
+            4: AshRoadPanel,
         }
+        self._game_key = _GAME_IDS[game_id]
         self._hint.setText(hints[game_id])
         canvas = factories[game_id]()
         self._canvas = canvas
         self._canvas_host.addWidget(canvas, alignment=Qt.AlignmentFlag.AlignCenter)
+        if game_id == 4:
+            self.resize(1020, 800)
+        else:
+            self.resize(460, 560)
         self._stack.setCurrentIndex(1)
         canvas.setFocus()
+        self._watch.start(200)
+
+    def _canvas_finished(self) -> bool:
+        canvas = self._canvas
+        if canvas is None:
+            return False
+        finished = getattr(canvas, "finished", False)
+        return bool(finished() if callable(finished) else finished)
+
+    def _canvas_score(self) -> int:
+        canvas = self._canvas
+        if canvas is None:
+            return 0
+        score = getattr(canvas, "score", 0)
+        return int(score() if callable(score) else score)
+
+    def _poll_finished(self) -> None:
+        if self._submitted:
+            return
+        if self._canvas_finished():
+            self._submit_btn.setEnabled(True)
+            self._score_status.setText(f"점수 {self._canvas_score()}  ·  이름을 넣고 등록하세요.")
+
+    def _submit_current_score(self) -> None:
+        if not self._canvas_finished():
+            self._score_status.setText("게임이 끝난 뒤에 등록할 수 있습니다.")
+            return
+        try:
+            name = validate_name(self._name_edit.text())
+        except ValueError as exc:
+            self._score_status.setText(str(exc))
+            return
+        self._settings.setValue("player_name", name)
+        try:
+            result = submit_score(self._game_key, name, self._canvas_score())
+        except Exception as exc:  # noqa: BLE001
+            self._score_status.setText(f"등록 실패: {exc}")
+            return
+        self._submitted = True
+        self._submit_btn.setEnabled(False)
+        if result.get("ranked"):
+            self._score_status.setText("상위 10위 안에 등록했습니다.")
+        else:
+            self._score_status.setText("점수가 상위 10위 밖이라 목록에 남지 않았습니다.")
+
+    def _show_leaderboard(self) -> None:
+        self._stack.setCurrentIndex(2)
+        self.resize(460, 520)
+        self._reload_leaderboard()
+
+    def _reload_leaderboard(self) -> None:
+        gid = str(self._board_game.currentData() or "green_catch")
+        self._board_list.clear()
+        self._board_status.setText("불러오는 중…")
+        try:
+            rows = fetch_scores(gid)
+        except Exception as exc:  # noqa: BLE001
+            self._board_status.setText(f"불러오기 실패: {exc}")
+            return
+        if not rows:
+            self._board_status.setText("아직 기록이 없습니다.")
+            return
+        for i, row in enumerate(rows, start=1):
+            self._board_list.addItem(f"{i:2d}   {row['name']}    {row['score']}")
+        self._board_status.setText(f"상위 {len(rows)}개 기록")
 
 
 def open_easter_egg_game(parent: QWidget | None = None) -> None:
