@@ -32,21 +32,10 @@ if (-not (Test-Path $distExe)) {
   throw "Dist exe missing after build: $distExe"
 }
 
-# Sanity: baked app version must match requested release version.
-$verCheck = & $python -c @"
-from pathlib import Path
-needle = '$Version'.encode()
-root = Path(r'$distApp')
-hits = 0
-for p in [root / 'BandusCollector.exe']:
-    data = p.read_bytes()
-    hits += data.count(needle)
-print(hits)
-"@
-Assert-LastExitCode "version scan"
-if ([int]$verCheck -lt 1) {
-  Write-Warning "Version string $Version not found inside BandusCollector.exe (may still be OK if archived). Continuing."
-}
+# The app version is inside the PyInstaller archive. Fail if it is not the release version.
+Write-Host "==> Verify baked app version"
+& $python (Join-Path $Root "build\windows\verify_baked_version.py") $distExe $Version
+Assert-LastExitCode "baked version check"
 
 $browsersSrc = Join-Path $Root ".cache\playwright-browsers"
 $browsersDst = Join-Path $distApp "playwright-browsers"
