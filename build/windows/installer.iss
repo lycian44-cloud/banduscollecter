@@ -77,29 +77,75 @@ begin
   Result := UninstallString;
 end;
 
+procedure CloseRunningApp();
+var
+  ResultCode: Integer;
+begin
+  // The updater quits the app, but a manual setup run can still find it open.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExeName} /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(800);
+end;
+
+function WaitForPreviousUninstall(): Boolean;
+var
+  Tries: Integer;
+begin
+  Result := False;
+  for Tries := 1 to 60 do
+  begin
+    if GetUninstallString() = '' then
+    begin
+      Result := True;
+      Exit;
+    end;
+    Sleep(500);
+  end;
+end;
+
 function UninstallPreviousVersion(): Boolean;
 var
   UninstallString: String;
+  InstallDir: String;
   ResultCode: Integer;
 begin
   Result := True;
-  UninstallString := GetUninstallString();
-  if UninstallString <> '' then
+  UninstallString := RemoveQuotes(GetUninstallString());
+  if UninstallString = '' then
+    Exit;
+  if not FileExists(UninstallString) then
   begin
-    UninstallString := RemoveQuotes(UninstallString);
-    // Silent remove of the previous install, then this setup installs fresh files.
-    if not Exec(UninstallString, '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    begin
-      Result := False;
-      Exit;
-    end;
+    Result := False;
+    Exit;
   end;
+  InstallDir := ExtractFileDir(UninstallString);
+  // _?= keeps the uninstaller in this process, so the wait covers the whole removal.
+  // The path after _?= must stay unquoted.
+  if not Exec(
+    UninstallString,
+    '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES _?=' + InstallDir,
+    InstallDir,
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode
+  ) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if ResultCode <> 0 then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if not WaitForPreviousUninstall() then
+    Result := False;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   NeedsRestart := False;
   Result := '';
+  CloseRunningApp();
   if not UninstallPreviousVersion() then
     Result := '이전 버전을 제거하지 못했습니다. 프로그램을 모두 종료한 뒤 다시 시도하세요.';
 end;
