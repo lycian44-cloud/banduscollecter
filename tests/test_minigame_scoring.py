@@ -17,11 +17,11 @@ class TestMinigameScoring(unittest.TestCase):
 
     def test_tactics_score_rewards_clear_and_survival(self) -> None:
         low = tactics_campaign_score(maps_cleared=1, surviving_hp=10, turns_used=40, campaign_won=False)
-        high = tactics_campaign_score(maps_cleared=3, surviving_hp=60, turns_used=20, campaign_won=True)
+        high = tactics_campaign_score(maps_cleared=6, surviving_hp=80, turns_used=40, campaign_won=True)
         self.assertGreater(high, low)
-        self.assertGreaterEqual(high, 2500)
+        self.assertGreaterEqual(high, 3000)
         self.assertLessEqual(high, 20000)
 
     def test_tactics_partial_progress_still_scores(self) -> None:
-        score = tactics_campaign_score(maps_cleared=2, surviving_hp=0, turns_used=90, campaign_won=False)
-        self.assertEqual(score, 2400)
+        score = tactics_campaign_score(maps_cleared=2, surviving_hp=0, turns_used=180, campaign_won=False)
+        self.assertEqual(score, 1600)

@@ -10,15 +10,15 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from src.minigames.tactics.campaign import Campaign
+from src.minigames.tactics.campaign import BATTLE_COUNT, Campaign
 from src.minigames.tactics.model import Unit
 
 _BG = QColor("#12161c")
 _GREEN = QColor("#00C73C")
 _LIGHT = QColor("#e8eef5")
 _MUTED = QColor("#8a93a3")
-_TILE_W = 52
-_TILE_H = 26
+_TILE_W = 58
+_TILE_H = 30
 
 
 class AshRoadCanvas(QWidget):
@@ -26,11 +26,11 @@ class AshRoadCanvas(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(760, 500)
+        self.setFixedSize(980, 620)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.campaign = Campaign()
-        self._origin = (300.0, 78.0)
+        self._origin = (360.0, 86.0)
         self._hover: tuple[int, int] | None = None
         self._selected_skill = False
         self._status = "이야기를 읽은 뒤 시작하세요."
@@ -89,7 +89,7 @@ class AshRoadCanvas(QWidget):
             self._refresh_score()
             if self.campaign.phase == "lost":
                 self._status = "원정 실패. 점수를 등록할 수 있습니다."
-            elif self.campaign.maps_cleared >= 3:
+            elif self.campaign.maps_cleared >= BATTLE_COUNT:
                 self._status = "마지막 이야기를 확인하세요."
             else:
                 self._status = "전투에서 이겼습니다. 다음 이야기로 넘어갑니다."
@@ -245,17 +245,17 @@ class AshRoadCanvas(QWidget):
             body = self.campaign.body()
         p.setPen(_GREEN)
         p.setFont(QFont("Malgun Gothic", 18, QFont.Weight.Bold))
-        p.drawText(QRectF(36, 40, 688, 40), Qt.AlignmentFlag.AlignLeft, title)
+        p.drawText(QRectF(36, 40, 900, 40), Qt.AlignmentFlag.AlignLeft, title)
         p.setPen(_LIGHT)
         p.setFont(QFont("Malgun Gothic", 12))
         p.drawText(
-            QRectF(36, 100, 688, 220),
+            QRectF(36, 100, 900, 280),
             Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
             body,
         )
         p.setPen(_MUTED)
         p.setFont(QFont("Malgun Gothic", 11))
-        if self.campaign.phase == "story" and self.campaign.maps_cleared >= 3:
+        if self.campaign.phase == "story" and self.campaign.maps_cleared >= BATTLE_COUNT:
             hint = "클릭 또는 SPACE — 원정을 마칩니다"
         elif self.campaign.phase == "story":
             hint = "클릭 또는 SPACE — 다음으로"
@@ -263,17 +263,19 @@ class AshRoadCanvas(QWidget):
             hint = f"원정 성공    점수 {self.score}"
         else:
             hint = f"원정 실패    점수 {self.score}"
-        p.drawText(QRectF(36, 360, 688, 30), Qt.AlignmentFlag.AlignLeft, hint)
+        p.drawText(QRectF(36, 430, 900, 30), Qt.AlignmentFlag.AlignLeft, hint)
         if self.campaign.last_result:
             p.setPen(_GREEN if self.campaign.last_result == "승리" else QColor("#e74c3c"))
-            p.drawText(QRectF(36, 400, 688, 30), Qt.AlignmentFlag.AlignLeft, self.campaign.last_result)
+            p.drawText(QRectF(36, 470, 900, 30), Qt.AlignmentFlag.AlignLeft, self.campaign.last_result)
         p.setPen(_MUTED)
         footer = self._status
         if self.campaign.phase == "lost":
             footer = "원정 실패. 점수를 등록할 수 있습니다."
         elif self.campaign.phase == "won":
             footer = "원정이 끝났습니다. 점수를 등록하세요."
-        p.drawText(QRectF(36, 450, 688, 24), Qt.AlignmentFlag.AlignLeft, footer)
+        elif self.campaign.phase == "story" and self.campaign.last_result == "승리":
+            footer = "전투에서 이겼습니다. 다음 이야기로 넘어갑니다."
+        p.drawText(QRectF(36, 540, 900, 24), Qt.AlignmentFlag.AlignLeft, footer)
 
     def _paint_battle(self, p: QPainter) -> None:
         battle = self._battle()
@@ -283,41 +285,63 @@ class AshRoadCanvas(QWidget):
         cur = battle.current()
         if cur is not None and cur.team == "ally" and not battle.moved:
             reachable = battle.reachable(cur)
-        for y in range(battle.map.height):
-            for x in range(battle.map.width):
-                self._draw_tile(p, battle, x, y, (x, y) in reachable)
+        order = [(x, y) for y in range(battle.map.height) for x in range(battle.map.width)]
+        order.sort(key=lambda pos: (pos[0] + pos[1], pos[1]))
+        for x, y in order:
+            self._draw_tile(p, battle, x, y, (x, y) in reachable)
         for unit in sorted(battle.living(), key=lambda u: u.x + u.y):
             self._draw_unit(p, battle, unit, cur)
         p.setPen(_LIGHT)
         p.setFont(QFont("Malgun Gothic", 10))
         map_name = battle.map.name
         turn = f"{cur.name} ({cur.role})" if cur else "-"
-        p.drawText(16, 22, f"{map_name}   차례: {turn}   경과 {battle.turns_used}")
+        p.drawText(16, 22, f"{map_name}   차례: {turn}   경과 {battle.turns_used}   전투 {self.campaign.maps_cleared + 1}/{BATTLE_COUNT}")
         p.setPen(_MUTED)
-        p.drawText(16, 484, "클릭: 이동/공격   Q 기술   W 대기   E 턴 종료")
+        p.drawText(16, 600, "클릭: 이동/공격   Q 기술   W 대기   E 턴 종료   · 진창은 이동 2, 숲은 방어")
         p.setPen(_GREEN)
-        p.drawText(430, 484, self._status[:42])
+        p.drawText(560, 600, self._status[:36])
         self._paint_side(p, battle, cur)
+
+    def _tile_colors(self, tile: str) -> tuple[QColor, QColor, QColor]:
+        palette = {
+            "#": ("#4a5160", "#2c313a", "#3a404a"),
+            "~": ("#2a6f96", "#16384c", "#1e5270"),
+            "^": ("#6d7d4c", "#3a4428", "#556338"),
+            ",": ("#3d5a3c", "#243528", "#314830"),
+            "f": ("#2f6a3a", "#1b3a22", "#275832"),
+            "m": ("#6a5438", "#3a2e20", "#53422c"),
+            ".": ("#8a7354", "#4a3d2c", "#6b5840"),
+        }
+        top, left, right = palette.get(tile, palette["."])
+        return QColor(top), QColor(left), QColor(right)
 
     def _draw_tile(self, p: QPainter, battle, x: int, y: int, reachable: bool) -> None:
         h = battle.map.height_at(x, y)
         sx, sy = self._iso(x, y, h)
         tile = battle.map.tiles[y][x]
-        if tile == "#":
-            color = QColor("#3a414c")
-        elif tile == "~":
-            color = QColor("#1d4e6b")
-        elif tile == "^":
-            color = QColor("#4a5a3a")
-        elif tile == ",":
-            color = QColor("#243528")
-        else:
-            color = QColor("#3b3328")
+        top, left, right = self._tile_colors(tile)
         if reachable:
-            color = QColor("#1f6a3a")
+            top = QColor("#2f8a4a")
         if self._hover == (x, y):
-            color = color.lighter(125)
-        poly = QPolygonF(
+            top = top.lighter(120)
+        depth = 8 + h * 3
+        left_face = QPolygonF(
+            [
+                QPointF(sx - _TILE_W / 2, sy),
+                QPointF(sx, sy + _TILE_H / 2),
+                QPointF(sx, sy + _TILE_H / 2 + depth),
+                QPointF(sx - _TILE_W / 2, sy + depth),
+            ]
+        )
+        right_face = QPolygonF(
+            [
+                QPointF(sx + _TILE_W / 2, sy),
+                QPointF(sx, sy + _TILE_H / 2),
+                QPointF(sx, sy + _TILE_H / 2 + depth),
+                QPointF(sx + _TILE_W / 2, sy + depth),
+            ]
+        )
+        top_face = QPolygonF(
             [
                 QPointF(sx, sy - _TILE_H / 2),
                 QPointF(sx + _TILE_W / 2, sy),
@@ -325,56 +349,101 @@ class AshRoadCanvas(QWidget):
                 QPointF(sx - _TILE_W / 2, sy),
             ]
         )
-        p.setBrush(color)
-        p.setPen(QPen(QColor(255, 255, 255, 40), 1))
-        p.drawPolygon(poly)
+        p.setPen(QPen(QColor(0, 0, 0, 70), 1))
+        p.setBrush(left)
+        p.drawPolygon(left_face)
+        p.setBrush(right)
+        p.drawPolygon(right_face)
+        p.setBrush(top)
+        p.setPen(QPen(QColor(255, 255, 255, 50), 1))
+        p.drawPolygon(top_face)
+        if tile == "f":
+            p.setBrush(QColor("#1d4a28"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QRectF(sx - 6, sy - 16, 12, 14))
+        elif tile == "~":
+            p.setPen(QPen(QColor(180, 220, 240, 90), 1))
+            p.drawLine(int(sx - 10), int(sy), int(sx + 8), int(sy - 3))
 
     def _draw_unit(self, p: QPainter, battle, unit: Unit, current: Unit | None) -> None:
         h = battle.map.height_at(unit.x, unit.y)
         sx, sy = self._iso(unit.x, unit.y, h)
-        color = QColor("#7ec8ff") if unit.team == "ally" else QColor("#e07a5f")
+        ally = unit.team == "ally"
+        body = QColor("#6eb6f0") if ally else QColor("#d9785a")
+        accent = QColor("#dce9f7") if ally else QColor("#f3d2c4")
         if current is not None and current.uid == unit.uid:
             p.setPen(QPen(_GREEN, 2))
-        else:
-            p.setPen(QPen(_LIGHT, 1))
-        p.setBrush(color)
-        p.drawEllipse(QRectF(sx - 9, sy - 22, 18, 18))
+            p.setBrush(QColor(0, 199, 60, 50))
+            p.drawEllipse(QRectF(sx - 16, sy - 6, 32, 12))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 70))
+        p.drawEllipse(QRectF(sx - 11, sy - 2, 22, 8))
+        p.setBrush(body)
+        p.setPen(QPen(_LIGHT if current is None or current.uid != unit.uid else _GREEN, 1))
+        p.drawRoundedRect(QRectF(sx - 7, sy - 22, 14, 16), 3, 3)
+        p.setBrush(accent)
+        p.drawEllipse(QRectF(sx - 6, sy - 32, 12, 12))
+        p.setPen(QPen(accent, 2))
+        if unit.skill == "pierce":
+            p.drawLine(int(sx + 8), int(sy - 18), int(sx + 16), int(sy - 28))
+        elif unit.skill == "bash":
+            p.setBrush(QColor("#c9d3df"))
+            p.drawRoundedRect(QRectF(sx - 14, sy - 20, 6, 12), 2, 2)
+        elif unit.skill == "lantern":
+            p.setBrush(QColor("#f0c14a"))
+            p.drawEllipse(QRectF(sx + 8, sy - 18, 7, 7))
+        elif unit.skill == "inspire":
+            p.drawLine(int(sx - 10), int(sy - 16), int(sx - 16), int(sy - 26))
+        elif unit.skill == "breath":
+            p.setBrush(QColor("#c45c3e"))
+            p.drawEllipse(QRectF(sx - 10, sy - 24, 20, 12))
         p.setPen(_LIGHT)
-        p.setFont(QFont("Malgun Gothic", 8))
-        p.drawText(QRectF(sx - 28, sy - 36, 56, 14), Qt.AlignmentFlag.AlignCenter, unit.name)
+        p.setFont(QFont("Malgun Gothic", 8, QFont.Weight.Bold))
+        p.drawText(QRectF(sx - 34, sy - 46, 68, 14), Qt.AlignmentFlag.AlignCenter, unit.name)
         ratio = 0 if unit.max_hp <= 0 else unit.hp / unit.max_hp
-        p.fillRect(QRectF(sx - 12, sy - 4, 24, 3), QColor("#2c3644"))
-        p.fillRect(QRectF(sx - 12, sy - 4, 24 * ratio, 3), _GREEN if unit.team == "ally" else QColor("#e74c3c"))
+        p.fillRect(QRectF(sx - 14, sy + 4, 28, 4), QColor("#2c3644"))
+        p.fillRect(QRectF(sx - 14, sy + 4, 28 * ratio, 4), _GREEN if ally else QColor("#e74c3c"))
+        p.setFont(QFont("Malgun Gothic", 7))
+        p.drawText(QRectF(sx - 16, sy + 8, 32, 12), Qt.AlignmentFlag.AlignCenter, f"{unit.hp}")
 
     def _paint_side(self, p: QPainter, battle, cur: Unit | None) -> None:
         p.setPen(_MUTED)
         p.setFont(QFont("Malgun Gothic", 9))
         y = 48
-        p.drawText(560, y, "아군")
+        p.drawText(760, y, "아군")
         y += 16
         for unit in battle.units:
             if unit.team != "ally":
                 continue
             mark = "·" if unit.alive else "×"
             p.setPen(_LIGHT if unit.alive else _MUTED)
-            p.drawText(560, y, f"{mark} {unit.name} {unit.hp}/{unit.max_hp}")
+            p.drawText(760, y, f"{mark} {unit.name} · {unit.role}")
+            y += 14
+            p.drawText(774, y, f"{unit.hp}/{unit.max_hp}")
             y += 16
-        y += 8
+        y += 6
         p.setPen(_MUTED)
-        p.drawText(560, y, "적")
+        p.drawText(760, y, "적")
         y += 16
         for unit in battle.units:
             if unit.team != "enemy":
                 continue
             mark = "·" if unit.alive else "×"
             p.setPen(_LIGHT if unit.alive else _MUTED)
-            p.drawText(560, y, f"{mark} {unit.name} {unit.hp}/{unit.max_hp}")
+            p.drawText(760, y, f"{mark} {unit.name} · {unit.role}")
+            y += 14
+            p.drawText(774, y, f"{unit.hp}/{unit.max_hp}")
             y += 16
         if cur is not None and cur.team == "ally":
-            y += 12
+            y += 8
             p.setPen(_GREEN)
             skill = cur.skill_name if cur.skill_ready else f"{cur.skill_name}(사용)"
-            p.drawText(560, y, f"기술: {skill}")
+            p.drawText(760, y, f"기술: {skill}")
+            y += 16
+            p.setPen(_MUTED)
+            tile = battle.map.tile_at(cur.x, cur.y)
+            names = {".": "길", ",": "풀", "m": "진창", "f": "숲", "^": "능선", "#": "벽", "~": "물"}
+            p.drawText(760, y, f"지형: {names.get(tile, tile)}")
 
 
 class AshRoadPanel(QWidget):

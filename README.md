@@ -82,7 +82,7 @@ PyQt (`python -m src.ui_app`) 사용 시:
 - 실행 로그와 완료된 리포트 경로를 UI에서 바로 확인
 - `중지`는 현재 단계가 끝나면 반영되는 안전 중지 방식
 - 숨김 미니게임: 상단 버전 라벨을 짧게 여러 번 클릭하면 4종 게임과 온라인 상위 10위 순위를 열 수 있습니다.
-  - Green Catch / Red Dodge / Tap Rush / 잿길의 노래(턴제 전술)
+  - Green Catch / Red Dodge / Tap Rush / 잿길의 노래(이야기와 여섯 전투의 턴제 전술)
   - 점수판 주소는 기본 공유 저장소를 쓰며, `MINIGAME_LEADERBOARD_URL`로 검증 API 주소를 바꿀 수 있습니다. 웹 대시보드(`python -m src.web`)가 켜져 있으면 이름·점수 검증 후 상위 10개만 저장합니다.
 
 브라우저를 실행 후에도 유지하려면:

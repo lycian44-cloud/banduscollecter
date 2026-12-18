@@ -48,6 +48,20 @@ class BattleMap:
             return 0
         return int(self.heights[y][x])
 
+    def tile_at(self, x: int, y: int) -> str:
+        if not self.in_bounds(x, y):
+            return "#"
+        return self.tiles[y][x]
+
+    def move_cost(self, x: int, y: int) -> int:
+        tile = self.tile_at(x, y)
+        if tile == "m":
+            return 2
+        return 1
+
+    def defense_bonus(self, x: int, y: int) -> int:
+        return 1 if self.tile_at(x, y) == "f" else 0
+
 
 def manhattan(ax: int, ay: int, bx: int, by: int) -> int:
     return abs(ax - bx) + abs(ay - by)

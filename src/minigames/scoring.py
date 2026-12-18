@@ -23,12 +23,12 @@ def tactics_campaign_score(
     campaign_won: bool,
 ) -> int:
     """Higher is better. Partial progress still yields a rankable score."""
-    maps_cleared = max(0, min(3, int(maps_cleared)))
+    maps_cleared = max(0, min(6, int(maps_cleared)))
     surviving_hp = max(0, int(surviving_hp))
     turns_used = max(0, int(turns_used))
-    score = maps_cleared * 1200
-    score += surviving_hp * 8
-    score += max(0, 80 - turns_used) * 6
+    score = maps_cleared * 800
+    score += surviving_hp * 6
+    score += max(0, 180 - turns_used) * 4
     if campaign_won:
-        score += 2500
+        score += 3000
     return clamp_score("ash_road", score)

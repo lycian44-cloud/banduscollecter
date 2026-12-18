@@ -426,7 +426,7 @@ class EasterEggGameDialog(QDialog):
             ("1  Green Catch", "떨어지는 구슬 받기  ·  마우스/←→", 1),
             ("2  Red Dodge", "빨간 장애물 피하기  ·  초록은 보너스", 2),
             ("3  Tap Rush", "초록 타겟 클릭  ·  놓치면 미스", 3),
-            ("4  잿길의 노래", "턴제 전술 원정  ·  이동·공격·기술", 4),
+            ("4  잿길의 노래", "턴제 전술 원정  ·  이야기와 여섯 전투", 4),
         ]
         for label, tip, gid in games:
             btn = QPushButton(label)
@@ -559,7 +559,7 @@ class EasterEggGameDialog(QDialog):
             1: "마우스 / ← →   ·   SPACE 재시작",
             2: "마우스 / ← →   ·   초록=+2  ·   SPACE 재시작",
             3: "클릭으로 타겟 제거  ·   SPACE 재시작",
-            4: "이야기 진행 후 이동·공격  ·  기술/대기/턴 종료",
+            4: "이야기 진행 후 이동·공격  ·  진창·숲·능선이 전술을 바꿉니다",
         }
         factories = {
             1: _BandCatchCanvas,
@@ -573,7 +573,7 @@ class EasterEggGameDialog(QDialog):
         self._canvas = canvas
         self._canvas_host.addWidget(canvas, alignment=Qt.AlignmentFlag.AlignCenter)
         if game_id == 4:
-            self.resize(800, 680)
+            self.resize(1020, 800)
         else:
             self.resize(460, 560)
         self._stack.setCurrentIndex(1)

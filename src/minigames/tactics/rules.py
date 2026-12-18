@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import deque
+import heapq
 
 from src.minigames.tactics.model import BattleMap, Unit, manhattan
 
@@ -57,25 +57,27 @@ class Battle:
     def reachable(self, unit: Unit) -> set[tuple[int, int]]:
         if not unit.alive:
             return set()
-        seen = {(unit.x, unit.y): 0}
-        q: deque[tuple[int, int]] = deque([(unit.x, unit.y)])
-        while q:
-            x, y = q.popleft()
-            dist = seen[(x, y)]
-            if dist >= unit.move:
+        best = {(unit.x, unit.y): 0}
+        heap: list[tuple[int, int, int]] = [(0, unit.x, unit.y)]
+        while heap:
+            dist, x, y = heapq.heappop(heap)
+            if dist != best.get((x, y)):
                 continue
             for dx, dy in _DIRS:
                 nx, ny = x + dx, y + dy
-                if (nx, ny) in seen:
-                    continue
                 if not self.map.walkable(nx, ny):
                     continue
                 occupant = self.unit_at(nx, ny)
                 if occupant is not None and occupant.uid != unit.uid:
                     continue
-                seen[(nx, ny)] = dist + 1
-                q.append((nx, ny))
-        return set(seen.keys())
+                step = self.map.move_cost(nx, ny)
+                nd = dist + step
+                if nd > unit.move:
+                    continue
+                if nd < best.get((nx, ny), 10**9):
+                    best[(nx, ny)] = nd
+                    heapq.heappush(heap, (nd, nx, ny))
+        return set(best.keys())
 
     def can_move(self, unit: Unit, x: int, y: int) -> bool:
         if self.moved or not unit.alive:
@@ -158,6 +160,19 @@ class Battle:
             actor.skill_ready = False
             self.acted = True
             msg = f"{actor.name}의 꿰뚫기 {dmg}"
+            self.log.append(msg)
+            return msg
+        if skill == "lantern":
+            if target is None or target.team == actor.team or not target.alive:
+                raise ValueError("등불 대상이 없습니다.")
+            if not self.in_range(actor, target, max(actor.rng, 3)):
+                raise ValueError("사거리 밖입니다.")
+            bonus = 2 if self.map.tile_at(target.x, target.y) == "f" else 1
+            dmg = self._damage(actor, target, actor.atk + bonus)
+            self._apply_damage(target, dmg)
+            actor.skill_ready = False
+            self.acted = True
+            msg = f"{actor.name}의 등불 {dmg}"
             self.log.append(msg)
             return msg
         if skill == "breath":
@@ -262,7 +277,8 @@ class Battle:
         high = 1 if self.map.height_at(actor.x, actor.y) > self.map.height_at(target.x, target.y) else 0
         inspire = 2 if actor.uid in self.inspired else 0
         guard = 2 if target.guarding else 0
-        raw = power + high + inspire - (target.defense // 2) - guard
+        cover = self.map.defense_bonus(target.x, target.y)
+        raw = power + high + inspire - (target.defense // 2) - guard - cover
         return max(1, raw)
 
     def _apply_damage(self, target: Unit, dmg: int) -> None:
