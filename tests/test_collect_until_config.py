@@ -17,9 +17,14 @@ class TestCollectUntilConfig(unittest.TestCase):
             "END_DATE": "2026-01-31",
         }
 
-    @patch("src.config.load_dotenv", lambda: None)
+    @patch("src.config.load_dotenv", lambda *a, **k: None)
     def test_load_config_collect_until_range(self) -> None:
-        env = {**self._minimal_env(), "COLLECT_UNTIL_RANGE": "true", "FEED_COLLECT_MAX_URLS": "12000"}
+        env = {
+            **self._minimal_env(),
+            "COLLECT_UNTIL_RANGE": "true",
+            "FEED_COLLECT_MAX_URLS": "12000",
+            "AUTO_LIMITS": "false",
+        }
         with patch.dict(os.environ, {}, clear=True):
             c = load_config(overrides=env)
         self.assertTrue(c.collect_until_range)
@@ -27,9 +32,14 @@ class TestCollectUntilConfig(unittest.TestCase):
         self.assertEqual(c.feed_collect_max_rounds, 500)
         self.assertEqual(c.feed_collect_time_budget_seconds, 3600.0)
 
-    @patch("src.config.load_dotenv", lambda: None)
+    @patch("src.config.load_dotenv", lambda *a, **k: None)
     def test_get_config_warnings_low_cap(self) -> None:
-        env = {**self._minimal_env(), "COLLECT_UNTIL_RANGE": "true", "FEED_COLLECT_MAX_URLS": "100"}
+        env = {
+            **self._minimal_env(),
+            "COLLECT_UNTIL_RANGE": "true",
+            "FEED_COLLECT_MAX_URLS": "100",
+            "AUTO_LIMITS": "false",
+        }
         with patch.dict(os.environ, {}, clear=True):
             c = load_config(overrides=env)
         w = get_config_warnings(c)

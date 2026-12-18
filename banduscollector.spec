@@ -22,6 +22,9 @@ ROOT = Path.cwd().resolve()
 hiddenimports = [
     # dotenv loads at runtime
     "dotenv",
+    "src.minigames",
+    "src.minigames.tactics",
+    "src.minigames.tactics.widget",
 ]
 
 datas = []
