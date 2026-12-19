@@ -39,13 +39,16 @@ class TestQnaRules(unittest.TestCase):
 
     def test_private_post_hides_content_until_password(self) -> None:
         store = MemoryBoardStore()
-        svc = QnaService(store, notify=False)
+        svc = QnaService(store)
         created = svc.create_post("하렌", "세션 문의", "세션이 저장되지 않습니다.", "pass-1", private=True, ts=10)
         listed = svc.list_posts()[0]
         self.assertTrue(listed["locked"])
         self.assertEqual(listed["title"], LOCKED_TITLE)
         self.assertEqual(listed["body"], LOCKED_BODY)
         self.assertNotIn("세션이 저장되지 않습니다.", str(store.payload))
+        stored = store.payload["posts"][0]
+        self.assertIn("admin_body_sealed", stored)
+        self.assertNotIn("admin_body_sealed", listed)
         opened = svc.unlock_post(created["post"]["id"], "pass-1")
         self.assertEqual(opened["post"]["title"], "세션 문의")
         self.assertEqual(opened["post"]["body"], "세션이 저장되지 않습니다.")
@@ -53,7 +56,7 @@ class TestQnaRules(unittest.TestCase):
             svc.unlock_post(created["post"]["id"], "wrong")
 
     def test_edit_and_delete_require_password(self) -> None:
-        svc = QnaService(MemoryBoardStore(), notify=False)
+        svc = QnaService(MemoryBoardStore())
         created = svc.create_post("하렌", "엑셀 문의", "행이 비어 있습니다.", "pass-1", ts=10)
         post_id = created["post"]["id"]
         with self.assertRaises(ValueError):
@@ -72,7 +75,7 @@ class TestQnaRules(unittest.TestCase):
         self.assertEqual(svc.list_posts(), [])
 
     def test_posts_answers_and_caps(self) -> None:
-        svc = QnaService(MemoryBoardStore(), notify=False)
+        svc = QnaService(MemoryBoardStore())
         created = svc.create_post("하렌", "로그인 세션", "세션 저장이 안 됩니다.", "pass-1", ts=10)
         post_id = created["post"]["id"]
         answered = svc.add_answer(post_id, "실라", "다시 로그인한 뒤 세션 저장을 눌러 보세요.", "pass-2", ts=11)
@@ -83,7 +86,7 @@ class TestQnaRules(unittest.TestCase):
         with self.assertRaises(ValueError):
             svc.add_answer(post_id, "도렌", "한 개 더", "pass-2", ts=99)
 
-        bulk = QnaService(MemoryBoardStore(), notify=False)
+        bulk = QnaService(MemoryBoardStore())
         for i in range(MAX_POSTS + 3):
             bulk.create_post("미르엔", f"질문 {i:02d}", f"내용 {i}", "pass-1", ts=i)
         posts = bulk.list_posts()
@@ -101,7 +104,7 @@ class TestQnaRules(unittest.TestCase):
             }
         )
         self.assertEqual([post["id"] for post in board["posts"]], ["ok"])
-        listed = QnaService(MemoryBoardStore(board), notify=False).list_posts()
+        listed = QnaService(MemoryBoardStore(board)).list_posts()
         self.assertEqual(listed[0]["title"], "정상 질문")
         self.assertFalse(listed[0]["has_password"])
 
@@ -118,13 +121,10 @@ class TestQnaRules(unittest.TestCase):
 class TestQnaApi(unittest.TestCase):
     def setUp(self) -> None:
         self._store_patch = patch("src.web.app.HybridBoardStore", MemoryBoardStore)
-        self._notify_patch = patch("src.qna.board.send_new_post_email", return_value=True)
         self._store_patch.start()
-        self._notify_patch.start()
         self.client = TestClient(create_app())
 
     def tearDown(self) -> None:
-        self._notify_patch.stop()
         self._store_patch.stop()
 
     def test_rejects_bad_question(self) -> None:
@@ -146,11 +146,14 @@ class TestQnaApi(unittest.TestCase):
             },
         )
         self.assertEqual(created.status_code, 200, created.text)
-        self.assertTrue(created.json()["mail_sent"])
+        self.assertNotIn("mail_sent", created.json())
+        self.assertNotIn("admin_body_sealed", created.json()["post"])
         post_id = created.json()["post"]["id"]
         listed = self.client.get("/api/qna")
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(listed.json()["posts"][0]["title"], LOCKED_TITLE)
+        self.assertNotIn("admin_body_sealed", listed.json()["posts"][0])
+        self.assertNotIn("수집 후 행이 없습니다.", listed.text)
         unlocked = self.client.post(f"/api/qna/{post_id}/unlock", json={"password": "pass-1"})
         self.assertEqual(unlocked.status_code, 200, unlocked.text)
         self.assertEqual(unlocked.json()["post"]["body"], "수집 후 행이 없습니다.")

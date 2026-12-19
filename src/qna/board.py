@@ -14,7 +14,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from src.qna.notify import send_new_post_email
+from src.qna.admin_seal import admin_seal_ok, seal_for_admin
 
 _NAME_RE = re.compile(r"^[0-9A-Za-z가-힣][0-9A-Za-z가-힣 ._-]{0,15}$")
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -216,6 +216,9 @@ def _normalize_post(raw: Any) -> dict[str, Any] | None:
             post["body"] = validate_body(raw.get("body"))
         except ValueError:
             return None
+    if admin_seal_ok(raw.get("admin_title_sealed")) and admin_seal_ok(raw.get("admin_body_sealed")):
+        post["admin_title_sealed"] = dict(raw["admin_title_sealed"])
+        post["admin_body_sealed"] = dict(raw["admin_body_sealed"])
     answers: list[dict[str, Any]] = []
     for item in raw.get("answers") or []:
         answer = _normalize_answer(item)
@@ -421,9 +424,8 @@ def _find_answer(post: dict[str, Any], answer_id: str) -> dict[str, Any]:
 
 
 class QnaService:
-    def __init__(self, store: BoardStore, *, notify: bool = True) -> None:
+    def __init__(self, store: BoardStore) -> None:
         self.store = store
-        self.notify = notify
 
     def _load(self) -> dict[str, Any]:
         return normalize_payload(self.store.load())
@@ -465,19 +467,16 @@ class QnaService:
             else:
                 post["title"] = clean_title
                 post["body"] = clean_body
+            # Admin mailer decrypts this copy. The app only ships the public key.
+            post["admin_title_sealed"] = seal_for_admin(clean_title)
+            post["admin_body_sealed"] = seal_for_admin(clean_body)
             board["posts"].insert(0, post)
             board = normalize_payload(board)
             self.store.save(board)
-        mail_sent = False
-        if self.notify:
-            mail_sent = send_new_post_email(
-                {"name": clean_name, "title": clean_title, "body": clean_body, "private": bool(private)}
-            )
         stored = next(item for item in board["posts"] if item["id"] == post["id"])
         opened = _open_post(stored, clean_password) if private else stored
         return {
             "ok": True,
-            "mail_sent": mail_sent,
             "post": public_post(opened, unlocked=True),
             "posts": public_posts(board["posts"]),
         }
@@ -514,6 +513,8 @@ class QnaService:
                 target["body"] = clean_body
                 target.pop("title_sealed", None)
                 target.pop("body_sealed", None)
+            target["admin_title_sealed"] = seal_for_admin(clean_title)
+            target["admin_body_sealed"] = seal_for_admin(clean_body)
             board = normalize_payload(board)
             self.store.save(board)
             stored = _find_post(board, post_id)

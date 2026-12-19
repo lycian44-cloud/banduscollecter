@@ -1,0 +1,28 @@
+name: QnA new post mail
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  mail:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install mailer dependencies
+        run: pip install requests cryptography
+      - name: Send mail for new board posts
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          QNA_SMTP_HOST: ${{ secrets.QNA_SMTP_HOST }}
+          QNA_SMTP_PORT: ${{ secrets.QNA_SMTP_PORT }}
+          QNA_SMTP_USER: ${{ secrets.QNA_SMTP_USER }}
+          QNA_SMTP_PASSWORD: ${{ secrets.QNA_SMTP_PASSWORD }}
+          QNA_SMTP_FROM: ${{ secrets.QNA_SMTP_FROM }}
+          QNA_NOTIFY_EMAIL: ${{ secrets.QNA_NOTIFY_EMAIL }}
+          QNA_ADMIN_PRIVATE_KEY: ${{ secrets.QNA_ADMIN_PRIVATE_KEY }}
+        run: python scripts/qna_mail_new_posts.py

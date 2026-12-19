@@ -445,11 +445,8 @@ class QnaBoardDialog(QDialog):
             self._replace_post(post)
             self._render_detail()
             self.pages.setCurrentIndex(2)
-        mail_sent = bool(isinstance(result, dict) and result.get("mail_sent"))
         if self._editing_post:
             self.status.setText(t("qna.saved_edit"))
-        elif mail_sent:
-            self.status.setText(t("qna.saved_post_mailed"))
         else:
             self.status.setText(t("qna.saved_post"))
         self._editing_post = False

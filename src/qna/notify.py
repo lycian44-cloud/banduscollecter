@@ -46,7 +46,7 @@ def build_new_post_message(post: dict[str, Any]) -> EmailMessage:
 
 
 def send_new_post_email(post: dict[str, Any]) -> bool:
-    """Send the new post to the admin mailbox. Missing SMTP settings returns False."""
+    """Send the new post to the admin mailbox from the mailer job. Missing SMTP settings returns False."""
     settings = _smtp_settings()
     if settings is None:
         return False
