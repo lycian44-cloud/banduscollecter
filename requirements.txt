@@ -4,5 +4,6 @@ pandas
 openpyxl
 playwright
 PyQt6
+cryptography
 fastapi
 uvicorn[standard]

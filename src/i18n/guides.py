@@ -33,7 +33,7 @@ def usage_guide_html(version: str) -> str:
           <li><code>output/run_log.txt</code></li>
         </ul>
         <h3>5. QnA 게시판</h3>
-        <p>상단의 <b>QnA 게시판</b>에서 질문을 남기고 답변을 확인할 수 있습니다.</p>
+        <p>상단의 <b>QnA 게시판</b>은 목록에서 글을 고르고, 글쓰기에서 공개·비공개와 수정·삭제용 비밀번호를 정합니다. 답글도 같은 방식으로 등록합니다. 새 글이 올라오면 관리자에게 내용이 메일로 전달됩니다.</p>
         """,
         "en": f"""
         <h2>How to use Band Post Collector</h2>
@@ -62,7 +62,7 @@ def usage_guide_html(version: str) -> str:
           <li><code>output/run_log.txt</code></li>
         </ul>
         <h3>5. Q&amp;A board</h3>
-        <p>Use <b>Q&amp;A board</b> at the top to post a question and read answers.</p>
+        <p>Use <b>Q&amp;A board</b> at the top to choose a post from the list, write a public or private post, and set a password for later edits or deletes. Replies work the same way. New posts are emailed to the admin.</p>
         """,
         "ja": f"""
         <h2>Band 投稿コレクターの使い方</h2>

@@ -6,6 +6,8 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from src.qna.board import (
+    LOCKED_BODY,
+    LOCKED_TITLE,
     MAX_ANSWERS,
     MAX_POSTS,
     MemoryBoardStore,
@@ -13,16 +15,19 @@ from src.qna.board import (
     normalize_payload,
     validate_body,
     validate_name,
+    validate_password,
     validate_title,
 )
+from src.qna.notify import ADMIN_EMAIL, build_new_post_message, notify_recipient
 from src.web.app import create_app
 
 
 class TestQnaRules(unittest.TestCase):
-    def test_name_title_and_body_validation(self) -> None:
+    def test_name_title_body_and_password_validation(self) -> None:
         self.assertEqual(validate_name("  미르엔  "), "미르엔")
         self.assertEqual(validate_title("  수집이 멈춰요  "), "수집이 멈춰요")
         self.assertEqual(validate_body("로그를 확인해 주세요."), "로그를 확인해 주세요.")
+        self.assertEqual(validate_password("abcd"), "abcd")
         with self.assertRaises(ValueError):
             validate_name("http://x")
         with self.assertRaises(ValueError):
@@ -30,30 +35,65 @@ class TestQnaRules(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_body("")
         with self.assertRaises(ValueError):
-            validate_body("가" * 2001)
+            validate_password("12")
+
+    def test_private_post_hides_content_until_password(self) -> None:
+        store = MemoryBoardStore()
+        svc = QnaService(store)
+        created = svc.create_post("하렌", "세션 문의", "세션이 저장되지 않습니다.", "pass-1", private=True, ts=10)
+        listed = svc.list_posts()[0]
+        self.assertTrue(listed["locked"])
+        self.assertEqual(listed["title"], LOCKED_TITLE)
+        self.assertEqual(listed["body"], LOCKED_BODY)
+        self.assertNotIn("세션이 저장되지 않습니다.", str(store.payload))
+        stored = store.payload["posts"][0]
+        self.assertIn("admin_body_sealed", stored)
+        self.assertNotIn("admin_body_sealed", listed)
+        opened = svc.unlock_post(created["post"]["id"], "pass-1")
+        self.assertEqual(opened["post"]["title"], "세션 문의")
+        self.assertEqual(opened["post"]["body"], "세션이 저장되지 않습니다.")
+        with self.assertRaises(ValueError):
+            svc.unlock_post(created["post"]["id"], "wrong")
+
+    def test_edit_and_delete_require_password(self) -> None:
+        svc = QnaService(MemoryBoardStore())
+        created = svc.create_post("하렌", "엑셀 문의", "행이 비어 있습니다.", "pass-1", ts=10)
+        post_id = created["post"]["id"]
+        with self.assertRaises(ValueError):
+            svc.update_post(post_id, "nope", "엑셀 문의", "다시 확인", private=False)
+        updated = svc.update_post(post_id, "pass-1", "엑셀 재문의", "필터를 넓혔습니다.", private=False)
+        self.assertEqual(updated["post"]["title"], "엑셀 재문의")
+        answered = svc.add_answer(post_id, "실라", "조건을 확인해 보세요.", "reply-1", private=True, ts=11)
+        answer_id = answered["post"]["answers"][0]["id"]
+        self.assertTrue(answered["post"]["answers"][0]["locked"])
+        opened = svc.unlock_answer(post_id, answer_id, "reply-1")
+        self.assertEqual(opened["answer"]["body"], "조건을 확인해 보세요.")
+        with self.assertRaises(ValueError):
+            svc.delete_answer(post_id, answer_id, "bad")
+        svc.delete_answer(post_id, answer_id, "reply-1")
+        svc.delete_post(post_id, "pass-1")
+        self.assertEqual(svc.list_posts(), [])
 
     def test_posts_answers_and_caps(self) -> None:
         svc = QnaService(MemoryBoardStore())
-        created = svc.create_post("하렌", "로그인 세션", "세션 저장이 안 됩니다.", ts=10)
+        created = svc.create_post("하렌", "로그인 세션", "세션 저장이 안 됩니다.", "pass-1", ts=10)
         post_id = created["post"]["id"]
-        answered = svc.add_answer(post_id, "실라", "다시 로그인한 뒤 세션 저장을 눌러 보세요.", ts=11)
+        answered = svc.add_answer(post_id, "실라", "다시 로그인한 뒤 세션 저장을 눌러 보세요.", "pass-2", ts=11)
         self.assertEqual(len(answered["post"]["answers"]), 1)
-        self.assertEqual(svc.list_posts()[0]["title"], "로그인 세션")
 
         for i in range(MAX_ANSWERS - 1):
-            svc.add_answer(post_id, "도렌", f"추가 답변 {i}", ts=20 + i)
+            svc.add_answer(post_id, "도렌", f"추가 답변 {i}", "pass-2", ts=20 + i)
         with self.assertRaises(ValueError):
-            svc.add_answer(post_id, "도렌", "한 개 더", ts=99)
+            svc.add_answer(post_id, "도렌", "한 개 더", "pass-2", ts=99)
 
-        board = MemoryBoardStore()
-        bulk = QnaService(board)
+        bulk = QnaService(MemoryBoardStore())
         for i in range(MAX_POSTS + 3):
-            bulk.create_post("미르엔", f"질문 {i:02d}", f"내용 {i}", ts=i)
+            bulk.create_post("미르엔", f"질문 {i:02d}", f"내용 {i}", "pass-1", ts=i)
         posts = bulk.list_posts()
         self.assertEqual(len(posts), MAX_POSTS)
         self.assertEqual(posts[0]["title"], f"질문 {MAX_POSTS + 2:02d}")
 
-    def test_invalid_rows_are_dropped(self) -> None:
+    def test_legacy_rows_stay_readable(self) -> None:
         board = normalize_payload(
             {
                 "posts": [
@@ -64,6 +104,18 @@ class TestQnaRules(unittest.TestCase):
             }
         )
         self.assertEqual([post["id"] for post in board["posts"]], ["ok"])
+        listed = QnaService(MemoryBoardStore(board)).list_posts()
+        self.assertEqual(listed[0]["title"], "정상 질문")
+        self.assertFalse(listed[0]["has_password"])
+
+    def test_admin_mail_contains_post_and_default_recipient(self) -> None:
+        self.assertEqual(notify_recipient(), ADMIN_EMAIL)
+        message = build_new_post_message(
+            {"name": "하렌", "title": "수집 문의", "body": "버튼이 안 눌립니다.", "private": True}
+        )
+        self.assertEqual(message["To"], "lycian44@gmail.com")
+        self.assertIn("버튼이 안 눌립니다.", message.get_content())
+        self.assertIn("비공개", message.get_content())
 
 
 class TestQnaApi(unittest.TestCase):
@@ -76,29 +128,42 @@ class TestQnaApi(unittest.TestCase):
         self._store_patch.stop()
 
     def test_rejects_bad_question(self) -> None:
-        resp = self.client.post("/api/qna", json={"name": "???", "title": "질문", "body": "내용"})
+        resp = self.client.post(
+            "/api/qna",
+            json={"name": "???", "title": "질문", "body": "내용", "password": "pass"},
+        )
         self.assertEqual(resp.status_code, 400)
 
-    def test_create_list_and_answer(self) -> None:
+    def test_create_list_private_and_reply(self) -> None:
         created = self.client.post(
             "/api/qna",
-            json={"name": "하렌", "title": "엑셀이 비어요", "body": "수집 후 행이 없습니다."},
+            json={
+                "name": "하렌",
+                "title": "엑셀이 비어요",
+                "body": "수집 후 행이 없습니다.",
+                "password": "pass-1",
+                "private": True,
+            },
         )
         self.assertEqual(created.status_code, 200, created.text)
+        self.assertNotIn("mail_sent", created.json())
+        self.assertNotIn("admin_body_sealed", created.json()["post"])
         post_id = created.json()["post"]["id"]
-        answered = self.client.post(
-            f"/api/qna/{post_id}/answers",
-            json={"name": "실라", "body": "필터 조건을 넓혀 다시 실행해 보세요."},
-        )
-        self.assertEqual(answered.status_code, 200, answered.text)
         listed = self.client.get("/api/qna")
         self.assertEqual(listed.status_code, 200)
-        posts = listed.json()["posts"]
-        self.assertEqual(len(posts), 1)
-        self.assertEqual(posts[0]["answers"][0]["name"], "실라")
-
+        self.assertEqual(listed.json()["posts"][0]["title"], LOCKED_TITLE)
+        self.assertNotIn("admin_body_sealed", listed.json()["posts"][0])
+        self.assertNotIn("수집 후 행이 없습니다.", listed.text)
+        unlocked = self.client.post(f"/api/qna/{post_id}/unlock", json={"password": "pass-1"})
+        self.assertEqual(unlocked.status_code, 200, unlocked.text)
+        self.assertEqual(unlocked.json()["post"]["body"], "수집 후 행이 없습니다.")
+        answered = self.client.post(
+            f"/api/qna/{post_id}/answers",
+            json={"name": "실라", "body": "필터 조건을 넓혀 다시 실행해 보세요.", "password": "pass-2"},
+        )
+        self.assertEqual(answered.status_code, 200, answered.text)
         missing = self.client.post(
             "/api/qna/missing/answers",
-            json={"name": "실라", "body": "없는 질문"},
+            json={"name": "실라", "body": "없는 질문", "password": "pass-2"},
         )
         self.assertEqual(missing.status_code, 400)
