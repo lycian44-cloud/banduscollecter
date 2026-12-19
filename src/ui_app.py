@@ -39,6 +39,7 @@ from src.easter_egg import open_easter_egg_game
 from src.i18n import available_languages, get_language, is_rtl, set_language, t
 from src.i18n.guides import developer_contact_html, usage_guide_html
 from src.main import setup_logger
+from src.qna.dialog import QnaBoardDialog
 from src.runtime_env import apply_runtime_env
 from src.session_login import run_login_session_interactive
 from src.updater import (
@@ -335,6 +336,7 @@ class MainWindow(QMainWindow):
         theme_row = QHBoxLayout()
         self.usage_btn = QPushButton(t("btn.usage"))
         self.contact_btn = QPushButton(t("btn.contact"))
+        self.qna_btn = QPushButton(t("btn.qna"))
         self.theme_dark_checkbox = QCheckBox(t("chk.dark_theme"))
         self.lang_label = QLabel(t("label.language"))
         self.lang_combo = QComboBox()
@@ -350,6 +352,7 @@ class MainWindow(QMainWindow):
         self.update_status_label.installEventFilter(self)
         theme_row.addWidget(self.usage_btn)
         theme_row.addWidget(self.contact_btn)
+        theme_row.addWidget(self.qna_btn)
         theme_row.addWidget(self.theme_dark_checkbox)
         theme_row.addWidget(self.lang_label)
         theme_row.addWidget(self.lang_combo)
@@ -475,6 +478,7 @@ class MainWindow(QMainWindow):
         self.update_check_btn.clicked.connect(lambda: self._check_for_updates(manual=True))
         self.usage_btn.clicked.connect(self._show_usage_guide)
         self.contact_btn.clicked.connect(self._show_developer_contact)
+        self.qna_btn.clicked.connect(self._show_qna_board)
         self.lang_combo.currentIndexChanged.connect(self._on_language_changed)
 
         # Apply persisted theme
@@ -575,6 +579,8 @@ class MainWindow(QMainWindow):
         self.usage_btn.setToolTip(t("tip.usage"))
         self.contact_btn.setText(t("btn.contact"))
         self.contact_btn.setToolTip(t("tip.contact"))
+        self.qna_btn.setText(t("btn.qna"))
+        self.qna_btn.setToolTip(t("tip.qna"))
         self.theme_dark_checkbox.setText(t("chk.dark_theme"))
         self.lang_label.setText(t("label.language"))
         self.update_check_btn.setText(t("btn.update"))
@@ -632,6 +638,10 @@ class MainWindow(QMainWindow):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
+        dialog.exec()
+
+    def _show_qna_board(self) -> None:
+        dialog = QnaBoardDialog(self)
         dialog.exec()
 
     def _show_developer_contact(self) -> None:

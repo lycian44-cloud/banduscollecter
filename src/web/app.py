@@ -19,6 +19,7 @@ from src.config import load_config
 from src.env_merge import apply_updates_to_environ, default_dotenv_path, merge_env_file
 from src.main import setup_logger
 from src.minigames.leaderboard import HybridScoreStore, LeaderboardService, validate_game_id
+from src.qna.board import HybridBoardStore, QnaService
 from src.session_login import run_login_session_interactive
 from src.telegram_notify import send_telegram_with_credentials
 
@@ -167,6 +168,55 @@ def create_app() -> FastAPI:
             raise HTTPException(400, str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(502, f"점수를 저장하지 못했습니다: {exc}") from exc
+        return result
+
+    qna = QnaService(HybridBoardStore())
+
+    @app.get("/api/qna")
+    @app.get("/api/qna/")
+    async def qna_list() -> dict[str, Any]:
+        try:
+            posts = await asyncio.to_thread(qna.list_posts)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"QnA 게시판을 불러오지 못했습니다: {exc}") from exc
+        return {"ok": True, "posts": posts}
+
+    @app.post("/api/qna")
+    @app.post("/api/qna/")
+    async def qna_create(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(400, "JSON object required")
+        try:
+            result = await asyncio.to_thread(
+                qna.create_post,
+                str(body.get("name") or ""),
+                str(body.get("title") or ""),
+                str(body.get("body") or ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"질문을 저장하지 못했습니다: {exc}") from exc
+        return result
+
+    @app.post("/api/qna/{post_id}/answers")
+    @app.post("/api/qna/{post_id}/answers/")
+    async def qna_answer(post_id: str, request: Request) -> dict[str, Any]:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(400, "JSON object required")
+        try:
+            result = await asyncio.to_thread(
+                qna.add_answer,
+                post_id,
+                str(body.get("name") or ""),
+                str(body.get("body") or ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"답변을 저장하지 못했습니다: {exc}") from exc
         return result
 
     @app.get("/")
