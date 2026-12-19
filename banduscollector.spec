@@ -25,6 +25,8 @@ hiddenimports = [
     "src.minigames",
     "src.minigames.tactics",
     "src.minigames.tactics.widget",
+    "src.qna",
+    "src.qna.dialog",
 ]
 
 datas = []
