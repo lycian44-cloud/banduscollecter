@@ -53,8 +53,9 @@ Source: "..\..\dist\BandusCollector\*"; DestDir: "{app}"; Flags: recursesubdirs 
 Source: "vcredist_x64.exe"; DestDir: "{tmp}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\app_icon.ico"
-Name: "{commondesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon; IconFilename: "{app}\app_icon.ico"
+; Use the exe icon. A missing app_icon.ico made shortcuts show a blank page icon.
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"
+Name: "{commondesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon; IconFilename: "{app}\{#AppExeName}"
 
 [Run]
 ; Install VC++ runtime first if bundled (silent). If it is already installed, it should no-op.
