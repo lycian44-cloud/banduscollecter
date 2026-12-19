@@ -41,6 +41,15 @@ $env:PLAYWRIGHT_BROWSERS_PATH = $cacheDir
 
 Write-Host "Building onedir exe..."
 & .\.venv\Scripts\pyinstaller.exe -y banduscollector.spec
+if ($LASTEXITCODE -ne 0) {
+  throw "PyInstaller failed with exit code $LASTEXITCODE"
+}
+
+Write-Host "Verifying onedir bundle..."
+& .\.venv\Scripts\python.exe (Join-Path $root "build\windows\verify_onedir_bundle.py") $outDir
+if ($LASTEXITCODE -ne 0) {
+  throw "onedir bundle check failed with exit code $LASTEXITCODE"
+}
 
 Write-Host "Copying app icon into dist..."
 $iconSrc = "assets\\app_icon.ico"

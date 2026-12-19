@@ -167,6 +167,17 @@ def _stable_setup_copy(setup_path: Path) -> Path:
         return path
 
 
+def mark_independent_frozen_launch() -> None:
+    """Tell a later PyInstaller bootloader to ignore inherited _MEI state.
+
+    The frozen app starts the installer and then exits. The installer inherits
+    this process environment and launches the newly installed exe. Without a
+    reset, that exe reuses the previous ``%TEMP%\\_MEI*`` folder after it has
+    already been deleted, and Windows reports that python312.dll is missing.
+    """
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+
+
 def launch_setup_and_exit(setup_path: Path, *, delay_seconds: int = 0) -> None:
     """Start the installer, then the caller should quit the app.
 
@@ -178,6 +189,7 @@ def launch_setup_and_exit(setup_path: Path, *, delay_seconds: int = 0) -> None:
     if not path.is_file():
         raise FileNotFoundError(str(path))
     launch_path = _stable_setup_copy(path)
+    mark_independent_frozen_launch()
 
     launched = False
     if os.name == "nt":

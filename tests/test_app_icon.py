@@ -50,3 +50,11 @@ class TestAppIconPackaging(unittest.TestCase):
         text = SPEC.read_text(encoding="utf-8")
         self.assertIn("missing app icon", text)
         self.assertIn("icon=str(ICON_PATH)", text)
+
+    def test_pyinstaller_spec_is_real_onedir(self) -> None:
+        text = SPEC.read_text(encoding="utf-8")
+        self.assertIn("exclude_binaries=True", text)
+        exe_block = text.split("exe = EXE(", 1)[1].split("coll = COLLECT(", 1)[0]
+        self.assertIn("exclude_binaries=True", exe_block)
+        self.assertNotIn("a.binaries", exe_block)
+        self.assertNotIn("a.datas", exe_block)

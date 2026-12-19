@@ -19,6 +19,11 @@ class TestInstallerUpgrade(unittest.TestCase):
         prepare = text.split("function PrepareToInstall", 1)[1]
         self.assertLess(prepare.find("CloseRunningApp()"), prepare.find("UninstallPreviousVersion()"))
 
+    def test_postinstall_launch_resets_pyinstaller_environment(self) -> None:
+        text = INSTALLER.read_text(encoding="utf-8")
+        self.assertIn("PYINSTALLER_RESET_ENVIRONMENT=1", text)
+        self.assertIn("{app}\\{#AppExeName}", text)
+
 
 if __name__ == "__main__":
     unittest.main()
