@@ -193,6 +193,8 @@ def create_app() -> FastAPI:
                 str(body.get("name") or ""),
                 str(body.get("title") or ""),
                 str(body.get("body") or ""),
+                str(body.get("password") or ""),
+                private=bool(body.get("private")),
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -212,12 +214,94 @@ def create_app() -> FastAPI:
                 post_id,
                 str(body.get("name") or ""),
                 str(body.get("body") or ""),
+                str(body.get("password") or ""),
+                private=bool(body.get("private")),
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(502, f"답변을 저장하지 못했습니다: {exc}") from exc
+            raise HTTPException(502, f"답글을 저장하지 못했습니다: {exc}") from exc
         return result
+
+    async def _qna_body(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(400, "JSON object required")
+        return body
+
+    @app.post("/api/qna/{post_id}/unlock")
+    async def qna_unlock(post_id: str, request: Request) -> dict[str, Any]:
+        body = await _qna_body(request)
+        try:
+            return await asyncio.to_thread(qna.unlock_post, post_id, str(body.get("password") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"비밀글을 열지 못했습니다: {exc}") from exc
+
+    @app.post("/api/qna/{post_id}/update")
+    async def qna_update(post_id: str, request: Request) -> dict[str, Any]:
+        body = await _qna_body(request)
+        try:
+            return await asyncio.to_thread(
+                qna.update_post,
+                post_id,
+                str(body.get("password") or ""),
+                str(body.get("title") or ""),
+                str(body.get("body") or ""),
+                private=bool(body.get("private")),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"게시글을 수정하지 못했습니다: {exc}") from exc
+
+    @app.post("/api/qna/{post_id}/delete")
+    async def qna_delete(post_id: str, request: Request) -> dict[str, Any]:
+        body = await _qna_body(request)
+        try:
+            return await asyncio.to_thread(qna.delete_post, post_id, str(body.get("password") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"게시글을 삭제하지 못했습니다: {exc}") from exc
+
+    @app.post("/api/qna/{post_id}/answers/{answer_id}/unlock")
+    async def qna_answer_unlock(post_id: str, answer_id: str, request: Request) -> dict[str, Any]:
+        body = await _qna_body(request)
+        try:
+            return await asyncio.to_thread(qna.unlock_answer, post_id, answer_id, str(body.get("password") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"비밀 답글을 열지 못했습니다: {exc}") from exc
+
+    @app.post("/api/qna/{post_id}/answers/{answer_id}/update")
+    async def qna_answer_update(post_id: str, answer_id: str, request: Request) -> dict[str, Any]:
+        body = await _qna_body(request)
+        try:
+            return await asyncio.to_thread(
+                qna.update_answer,
+                post_id,
+                answer_id,
+                str(body.get("password") or ""),
+                str(body.get("body") or ""),
+                private=bool(body.get("private")),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"답글을 수정하지 못했습니다: {exc}") from exc
+
+    @app.post("/api/qna/{post_id}/answers/{answer_id}/delete")
+    async def qna_answer_delete(post_id: str, answer_id: str, request: Request) -> dict[str, Any]:
+        body = await _qna_body(request)
+        try:
+            return await asyncio.to_thread(qna.delete_answer, post_id, answer_id, str(body.get("password") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"답글을 삭제하지 못했습니다: {exc}") from exc
 
     @app.get("/")
     async def index() -> FileResponse:

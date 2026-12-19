@@ -33,7 +33,7 @@ def usage_guide_html(version: str) -> str:
           <li><code>output/run_log.txt</code></li>
         </ul>
         <h3>5. QnA 게시판</h3>
-        <p>상단의 <b>QnA 게시판</b>에서 질문을 남기고 답변을 확인할 수 있습니다.</p>
+        <p>상단의 <b>QnA 게시판</b>은 목록에서 글을 고르고, 글쓰기에서 공개·비공개와 수정·삭제용 비밀번호를 정합니다. 답글도 같은 방식으로 등록합니다.</p>
         """,
         "en": f"""
         <h2>How to use Band Post Collector</h2>
