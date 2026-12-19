@@ -22,6 +22,11 @@ Write-Host "==> Python: $python"
 & $python -c "import PyInstaller,sys; print('PyInstaller', PyInstaller.__version__, 'Python', sys.version)"
 Assert-LastExitCode "PyInstaller import check"
 
+$iconSrc = Join-Path $Root "assets\app_icon.ico"
+if (-not (Test-Path $iconSrc)) {
+  throw "App icon missing: $iconSrc"
+}
+
 Write-Host "==> PyInstaller build"
 & $python -m PyInstaller -y banduscollector.spec
 Assert-LastExitCode "PyInstaller"
@@ -30,6 +35,12 @@ $distApp = Join-Path $Root "dist\BandusCollector"
 $distExe = Join-Path $distApp "BandusCollector.exe"
 if (-not (Test-Path $distExe)) {
   throw "Dist exe missing after build: $distExe"
+}
+
+$iconDst = Join-Path $distApp "app_icon.ico"
+Copy-Item -Force $iconSrc $iconDst
+if (-not (Test-Path $iconDst)) {
+  throw "Failed to copy app icon into dist: $iconDst"
 }
 
 # The app version is inside the PyInstaller archive. Fail if it is not the release version.

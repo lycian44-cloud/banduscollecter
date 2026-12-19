@@ -86,6 +86,8 @@ def main() -> None:
     repo = Path(__file__).resolve().parents[2]
     src = repo / "assets" / "band_base.png"
     if not src.is_file():
+        src = repo / "assets" / "app_icon.png"
+    if not src.is_file():
         raise SystemExit(f"missing icon source: {src}")
 
     out_png = repo / "assets" / "app_icon.png"

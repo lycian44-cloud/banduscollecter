@@ -43,11 +43,11 @@ Write-Host "Building onedir exe..."
 & .\.venv\Scripts\pyinstaller.exe -y banduscollector.spec
 
 Write-Host "Copying app icon into dist..."
-try {
-  Copy-Item -Force "assets\\app_icon.ico" (Join-Path $outDir "app_icon.ico")
-} catch {
-  Write-Host "WARN: failed to copy app_icon.ico: $($_.Exception.Message)"
+$iconSrc = "assets\\app_icon.ico"
+if (!(Test-Path $iconSrc)) {
+  throw "missing app icon: $iconSrc"
 }
+Copy-Item -Force $iconSrc (Join-Path $outDir "app_icon.ico")
 
 Write-Host "Copying Playwright browsers into dist..."
 New-Item -ItemType Directory -Path $browsersOutDir -Force | Out-Null
