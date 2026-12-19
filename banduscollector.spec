@@ -27,6 +27,7 @@ hiddenimports = [
     "src.minigames.tactics.widget",
     "src.qna",
     "src.qna.dialog",
+    "cryptography",
 ]
 
 ICON_PATH = ROOT / "assets" / "app_icon.ico"
