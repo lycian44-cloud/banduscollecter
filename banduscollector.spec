@@ -25,9 +25,15 @@ hiddenimports = [
     "src.minigames",
     "src.minigames.tactics",
     "src.minigames.tactics.widget",
+    "src.qna",
+    "src.qna.dialog",
 ]
 
-datas = []
+ICON_PATH = ROOT / "assets" / "app_icon.ico"
+if not ICON_PATH.is_file():
+    raise SystemExit(f"missing app icon: {ICON_PATH}")
+
+datas = [(str(ICON_PATH), ".")]
 datas += collect_data_files("playwright", include_py_files=False)
 
 block_cipher = None
@@ -63,7 +69,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
-    icon=str(ROOT / "assets" / "app_icon.ico"),
+    icon=str(ICON_PATH),
     disable_windowed_traceback=False,
 )
 

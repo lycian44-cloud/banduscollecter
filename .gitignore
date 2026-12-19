@@ -31,7 +31,9 @@ artifacts/
 %OUT%
 %OUT%/
 .cache/
-assets/
+assets/*
+!assets/app_icon.ico
+!assets/app_icon.png
 *.zip
 
 # runtime outputs
