@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "0.1.21"
+  [string]$Version = "0.1.22"
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,6 +47,10 @@ if (-not (Test-Path $iconDst)) {
 Write-Host "==> Verify baked app version"
 & $python (Join-Path $Root "build\windows\verify_baked_version.py") $distExe $Version
 Assert-LastExitCode "baked version check"
+
+Write-Host "==> Verify onedir bundle"
+& $python (Join-Path $Root "build\windows\verify_onedir_bundle.py") $distApp
+Assert-LastExitCode "onedir bundle check"
 
 $browsersSrc = Join-Path $Root ".cache\playwright-browsers"
 $browsersDst = Join-Path $distApp "playwright-browsers"

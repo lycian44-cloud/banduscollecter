@@ -57,13 +57,14 @@ a = Analysis(
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
+# exclude_binaries keeps this a real onedir build. Packing binaries into the
+# exe makes the bootloader extract to %TEMP%\_MEI* on every launch, and an
+# in-app update can then start the new exe against that deleted folder.
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="BandusCollector",
     debug=False,
     bootloader_ignore_signals=False,

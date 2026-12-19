@@ -62,8 +62,11 @@ Name: "{commondesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desk
 Filename: "{tmp}\vcredist_x64.exe"; Parameters: "/install /quiet /norestart"; \
   StatusMsg: "필수 런타임 설치 중..."; Flags: runhidden waituntilterminated skipifdoesntexist
 
-; Launch app after install
-Filename: "{app}\{#AppExeName}"; Description: "프로그램 실행"; Flags: nowait postinstall skipifsilent
+; Launch app after install.
+; An in-app update starts this installer from the frozen exe, so the new
+; process inherits PyInstaller _PYI_* variables that still point at the
+; previous %TEMP%\_MEI* folder. Reset them before launching the app.
+Filename: "{cmd}"; Parameters: "/C set PYINSTALLER_RESET_ENVIRONMENT=1&& start """" /D ""{app}"" ""{app}\{#AppExeName}"""; Description: "프로그램 실행"; Flags: nowait postinstall skipifsilent runhidden
 
 [Code]
 function GetUninstallString(): String;
