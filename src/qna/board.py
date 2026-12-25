@@ -14,7 +14,8 @@ from urllib.parse import urljoin
 
 import requests
 
-from src.qna.admin_seal import admin_seal_ok, seal_for_admin
+from src.qna.admin_access import require_admin_private_key
+from src.qna.admin_seal import admin_seal_ok, seal_for_admin, unseal_for_admin
 
 _NAME_RE = re.compile(r"^[0-9A-Za-z가-힣][0-9A-Za-z가-힣 ._-]{0,15}$")
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -31,6 +32,7 @@ PASSWORD_MAX = 32
 PBKDF2_ROUNDS = 120_000
 LOCKED_TITLE = "비밀글입니다"
 LOCKED_BODY = "비밀글입니다. 비밀번호를 입력하면 내용을 볼 수 있습니다."
+ADMIN_MISSING_BODY = "관리자용 내용이 없어 작성자 비밀번호로만 열 수 있습니다."
 
 MANTLE_URL = "https://mantledb.sh/v2/banduscollecter-minigames/qna"
 DEFAULT_DASHBOARD_URL = "http://127.0.0.1:8765"
@@ -178,6 +180,8 @@ def _normalize_answer(raw: Any) -> dict[str, Any] | None:
             answer["body"] = validate_body(raw.get("body"))
         except ValueError:
             return None
+    if admin_seal_ok(raw.get("admin_body_sealed")):
+        answer["admin_body_sealed"] = dict(raw["admin_body_sealed"])
     return answer
 
 
@@ -288,6 +292,39 @@ def public_post(post: dict[str, Any], *, unlocked: bool = False) -> dict[str, An
 
 def public_posts(posts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [public_post(post) for post in posts]
+
+
+def _admin_plain(sealed: Any, private_pem: str) -> str:
+    return unseal_for_admin(sealed, private_pem)
+
+
+def admin_view_post(post: dict[str, Any], private_pem: str) -> dict[str, Any]:
+    """Return a board row the admin can read. Ordinary list responses stay locked."""
+    opened = dict(post)
+    unlocked = True
+    if post.get("private"):
+        if admin_seal_ok(post.get("admin_title_sealed")) and admin_seal_ok(post.get("admin_body_sealed")):
+            opened["title"] = validate_title(_admin_plain(post.get("admin_title_sealed"), private_pem))
+            opened["body"] = validate_body(_admin_plain(post.get("admin_body_sealed"), private_pem))
+        else:
+            unlocked = False
+    answers: list[dict[str, Any]] = []
+    for answer in post.get("answers") or []:
+        row = dict(answer)
+        if answer.get("private") and admin_seal_ok(answer.get("admin_body_sealed")):
+            row["_plain_body"] = validate_body(_admin_plain(answer.get("admin_body_sealed"), private_pem))
+        answers.append(row)
+    opened["answers"] = answers
+    view = public_post(opened, unlocked=unlocked)
+    if post.get("private") and not unlocked:
+        view["title"] = LOCKED_TITLE
+        view["body"] = ADMIN_MISSING_BODY
+        view["locked"] = True
+    for index, answer in enumerate(post.get("answers") or []):
+        if answer.get("private") and not admin_seal_ok(answer.get("admin_body_sealed")):
+            view["answers"][index]["body"] = ADMIN_MISSING_BODY
+            view["answers"][index]["locked"] = True
+    return view
 
 
 def _require_password(record: dict[str, Any], password: str) -> str:
@@ -433,6 +470,10 @@ class QnaService:
     def list_posts(self) -> list[dict[str, Any]]:
         return public_posts(self._load()["posts"])
 
+    def list_admin_posts(self, private_pem: str) -> list[dict[str, Any]]:
+        pem = require_admin_private_key(private_pem)
+        return [admin_view_post(post, pem) for post in self._load()["posts"]]
+
     def create_post(
         self,
         name: str,
@@ -563,6 +604,8 @@ class QnaService:
                 answer["body"] = ""
             else:
                 answer["body"] = clean_body
+            # Admin view decrypts this copy. The app only ships the public key.
+            answer["admin_body_sealed"] = seal_for_admin(clean_body)
             target["answers"].append(answer)
             board = normalize_payload(board)
             self.store.save(board)
@@ -603,6 +646,7 @@ class QnaService:
             else:
                 answer["body"] = clean_body
                 answer.pop("body_sealed", None)
+            answer["admin_body_sealed"] = seal_for_admin(clean_body)
             board = normalize_payload(board)
             self.store.save(board)
             updated = _find_post(board, post_id)
@@ -706,6 +750,25 @@ def _call_with_fallback(api_call, local_call, failure: str) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         errors.append(str(exc))
         raise RuntimeError(failure + ": " + " / ".join(errors)) from exc
+
+
+def fetch_admin_posts(private_pem: str) -> list[dict[str, Any]]:
+    """Load private posts for the admin from the shared board, not the public list API."""
+    pem = require_admin_private_key(private_pem)
+    errors: list[str] = []
+    try:
+        return online_service().list_admin_posts(pem)
+    except ValueError:
+        raise
+    except (requests.RequestException, RuntimeError) as exc:
+        errors.append(str(exc))
+    try:
+        return QnaService(default_file_store()).list_admin_posts(pem)
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        errors.append(str(exc))
+        raise RuntimeError("관리자 게시판을 불러오지 못했습니다: " + " / ".join(errors)) from exc
 
 
 def fetch_posts() -> list[dict[str, Any]]:

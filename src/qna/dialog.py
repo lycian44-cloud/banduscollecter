@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
@@ -27,11 +28,18 @@ from PyQt6.QtWidgets import (
 )
 
 from src.i18n import t
+from src.qna.admin_access import (
+    load_admin_private_key,
+    require_admin_private_key,
+    save_admin_private_key,
+)
 from src.qna.board import (
+    ADMIN_MISSING_BODY,
     add_answer,
     create_post,
     delete_answer,
     delete_post,
+    fetch_admin_posts,
     fetch_posts,
     unlock_answer,
     unlock_post,
@@ -56,9 +64,16 @@ class _LoadWorker(QThread):
     loaded = pyqtSignal(object)
     failed = pyqtSignal(str)
 
+    def __init__(self, admin_pem: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self._admin_pem = admin_pem
+
     def run(self) -> None:
         try:
-            self.loaded.emit(fetch_posts())
+            if self._admin_pem:
+                self.loaded.emit(fetch_admin_posts(self._admin_pem))
+            else:
+                self.loaded.emit(fetch_posts())
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
 
@@ -87,6 +102,7 @@ class QnaBoardDialog(QDialog):
         self._selected_id = ""
         self._opened: dict | None = None
         self._editing_post = False
+        self._admin_pem = ""
         self._load_worker: _LoadWorker | None = None
         self._action_worker: _ActionWorker | None = None
 
@@ -95,8 +111,10 @@ class QnaBoardDialog(QDialog):
         self.status = QLabel(t("qna.loading"))
         self.status.setWordWrap(True)
         self.refresh_btn = QPushButton(t("qna.refresh"))
+        self.admin_btn = QPushButton(t("qna.admin_view"))
         self.write_btn = QPushButton(t("qna.write"))
         top.addWidget(self.status, 1)
+        top.addWidget(self.admin_btn)
         top.addWidget(self.refresh_btn)
         top.addWidget(self.write_btn)
         root.addLayout(top)
@@ -108,6 +126,7 @@ class QnaBoardDialog(QDialog):
         root.addWidget(self.pages, 1)
 
         self.refresh_btn.clicked.connect(self.reload)
+        self.admin_btn.clicked.connect(self._toggle_admin_view)
         self.write_btn.clicked.connect(self._show_write)
         self.reload()
 
@@ -240,12 +259,73 @@ class QnaBoardDialog(QDialog):
         self.reply_delete_btn.clicked.connect(self._delete_reply)
         return page
 
+    def _toggle_admin_view(self) -> None:
+        if self._admin_pem:
+            self._admin_pem = ""
+            self.admin_btn.setText(t("qna.admin_view"))
+            self._opened = None
+            self._show_list()
+            self.reload()
+            return
+        pem = load_admin_private_key()
+        if not pem:
+            pem = self._ask_admin_key()
+            if not pem:
+                return
+        try:
+            self._admin_pem = require_admin_private_key(pem)
+        except ValueError:
+            self.status.setText(t("qna.admin_key_bad"))
+            return
+        self.admin_btn.setText(t("qna.admin_view_off"))
+        self._opened = None
+        self._show_list()
+        self.reload()
+
+    def _ask_admin_key(self) -> str:
+        choice = QMessageBox(self)
+        choice.setWindowTitle(t("qna.admin_key_title"))
+        choice.setText(t("qna.admin_key_prompt"))
+        file_btn = choice.addButton(t("qna.admin_key_file"), QMessageBox.ButtonRole.AcceptRole)
+        paste_btn = choice.addButton(t("qna.admin_key_paste"), QMessageBox.ButtonRole.ActionRole)
+        choice.addButton(QMessageBox.StandardButton.Cancel)
+        choice.exec()
+        clicked = choice.clickedButton()
+        pem = ""
+        if clicked is file_btn:
+            path, _selected = QFileDialog.getOpenFileName(self, t("qna.admin_key_file"), "", "PEM (*.pem);;All files (*)")
+            if not path:
+                return ""
+            try:
+                pem = open(path, encoding="utf-8").read()
+            except OSError as exc:
+                self.status.setText(t("qna.failed", error=str(exc)))
+                return ""
+        elif clicked is paste_btn:
+            text, ok = QInputDialog.getMultiLineText(self, t("qna.admin_key_title"), t("qna.admin_key_prompt"))
+            if not ok:
+                return ""
+            pem = text
+        else:
+            return ""
+        try:
+            pem = require_admin_private_key(pem)
+        except ValueError:
+            self.status.setText(t("qna.admin_key_bad"))
+            return ""
+        if QMessageBox.question(self, t("qna.admin_key_title"), t("qna.admin_key_save")) == QMessageBox.StandardButton.Yes:
+            try:
+                save_admin_private_key(pem)
+            except (OSError, ValueError) as exc:
+                self.status.setText(t("qna.failed", error=str(exc)))
+        return pem
+
     def reload(self) -> None:
         if self._load_worker is not None and self._load_worker.isRunning():
             return
         self.status.setText(t("qna.loading"))
         self.refresh_btn.setEnabled(False)
-        worker = _LoadWorker(self)
+        worker = _LoadWorker(self._admin_pem, self)
         self._load_worker = worker
         worker.loaded.connect(self._on_loaded)
         worker.failed.connect(self._on_load_failed)
@@ -256,7 +336,10 @@ class QnaBoardDialog(QDialog):
         self._load_worker = None
         self._posts = list(posts) if isinstance(posts, list) else []
         self._render_table()
-        self.status.setText(t("qna.count", count=len(self._posts)))
+        if self._admin_pem:
+            self.status.setText(t("qna.admin_on"))
+        else:
+            self.status.setText(t("qna.count", count=len(self._posts)))
 
     def _on_load_failed(self, error: str) -> None:
         self.refresh_btn.setEnabled(True)
@@ -302,6 +385,9 @@ class QnaBoardDialog(QDialog):
             self.status.setText(t("qna.need_select"))
             return
         self._selected_id = str(post.get("id") or "")
+        if post.get("locked") and post.get("body") == ADMIN_MISSING_BODY:
+            self.status.setText(t("qna.admin_missing"))
+            return
         if post.get("locked"):
             password = self._ask_password(t("qna.unlock_post"))
             if password is None:
@@ -534,7 +620,10 @@ class QnaBoardDialog(QDialog):
         self.reply_body.clear()
         self.reply_password.clear()
         self.reply_public.setChecked(True)
-        self._apply_post_result(result)
+        if self._admin_pem:
+            self.reload()
+        else:
+            self._apply_post_result(result)
         self.status.setText(t("qna.saved_reply"))
 
     def _apply_post_result(self, result: object) -> None:
@@ -555,6 +644,9 @@ class QnaBoardDialog(QDialog):
     def _unlock_reply(self) -> None:
         answer = self._ask_reply_number()
         if answer is None:
+            return
+        if answer.get("locked") and answer.get("body") == ADMIN_MISSING_BODY and self._admin_pem:
+            self.status.setText(t("qna.admin_missing"))
             return
         if not answer.get("locked"):
             self.status.setText(t("qna.reply_already_open"))

@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
+from src.qna.admin_access import load_admin_private_key, save_admin_private_key
 from src.qna.board import (
+    ADMIN_MISSING_BODY,
     LOCKED_BODY,
     LOCKED_TITLE,
     MAX_ANSWERS,
@@ -20,6 +27,20 @@ from src.qna.board import (
 )
 from src.qna.notify import ADMIN_EMAIL, build_new_post_message, notify_recipient
 from src.web.app import create_app
+
+
+def _ephemeral_pems() -> tuple[str, str]:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private_pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+    public_pem = key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("utf-8")
+    return private_pem, public_pem
 
 
 class TestQnaRules(unittest.TestCase):
@@ -107,6 +128,55 @@ class TestQnaRules(unittest.TestCase):
         listed = QnaService(MemoryBoardStore(board)).list_posts()
         self.assertEqual(listed[0]["title"], "정상 질문")
         self.assertFalse(listed[0]["has_password"])
+
+    def test_admin_can_read_private_post_and_reply(self) -> None:
+        private_pem, public_pem = _ephemeral_pems()
+        with patch.dict(os.environ, {"QNA_ADMIN_PUBLIC_KEY": public_pem}):
+            store = MemoryBoardStore()
+            svc = QnaService(store)
+            created = svc.create_post("하렌", "비공개 제목", "비공개 본문입니다.", "pass-1", private=True, ts=10)
+            post_id = created["post"]["id"]
+            svc.add_answer(post_id, "실라", "비공개 답글입니다.", "reply-1", private=True, ts=11)
+            listed = svc.list_posts()[0]
+            self.assertEqual(listed["title"], LOCKED_TITLE)
+            self.assertEqual(listed["answers"][0]["body"], LOCKED_BODY)
+            self.assertNotIn("admin_body_sealed", listed)
+            self.assertNotIn("admin_body_sealed", listed["answers"][0])
+            opened = svc.list_admin_posts(private_pem)[0]
+            self.assertFalse(opened["locked"])
+            self.assertEqual(opened["title"], "비공개 제목")
+            self.assertEqual(opened["body"], "비공개 본문입니다.")
+            self.assertFalse(opened["answers"][0]["locked"])
+            self.assertEqual(opened["answers"][0]["body"], "비공개 답글입니다.")
+            self.assertNotIn("비공개 본문입니다.", str(svc.list_posts()))
+            other_private, _public = _ephemeral_pems()
+            with self.assertRaises(ValueError):
+                svc.list_admin_posts(other_private)
+
+    def test_admin_cannot_open_old_private_reply_without_admin_copy(self) -> None:
+        private_pem, public_pem = _ephemeral_pems()
+        with patch.dict(os.environ, {"QNA_ADMIN_PUBLIC_KEY": public_pem}):
+            store = MemoryBoardStore()
+            svc = QnaService(store)
+            created = svc.create_post("하렌", "비공개 제목", "비공개 본문입니다.", "pass-1", private=True, ts=10)
+            post_id = created["post"]["id"]
+            svc.add_answer(post_id, "실라", "예전 비공개 답글", "reply-1", private=True, ts=11)
+            stored = store.payload["posts"][0]["answers"][0]
+            stored.pop("admin_body_sealed", None)
+            store.save(store.payload)
+            opened = QnaService(store).list_admin_posts(private_pem)[0]
+            self.assertEqual(opened["body"], "비공개 본문입니다.")
+            self.assertTrue(opened["answers"][0]["locked"])
+            self.assertEqual(opened["answers"][0]["body"], ADMIN_MISSING_BODY)
+
+    def test_admin_key_stays_in_local_data_dir(self) -> None:
+        private_pem, public_pem = _ephemeral_pems()
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"QNA_ADMIN_PUBLIC_KEY": public_pem, "BANDUS_PROJECT_ROOT": tmp, "QNA_ADMIN_PRIVATE_KEY": ""}):
+                saved = save_admin_private_key(private_pem)
+                self.assertEqual(saved, Path(tmp) / "qna-admin-private.pem")
+                self.assertEqual(load_admin_private_key().strip(), private_pem.strip())
+                self.assertFalse(saved.is_relative_to(Path(__file__).resolve().parents[1]))
 
     def test_admin_mail_contains_post_and_default_recipient(self) -> None:
         self.assertEqual(notify_recipient(), ADMIN_EMAIL)

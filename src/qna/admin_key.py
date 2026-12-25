@@ -1,7 +1,8 @@
-"""Public key used to seal board posts for the admin mailer.
+"""Public key used to seal board posts for the admin.
 
-The matching private key stays in the GitHub Actions secret
-QNA_ADMIN_PRIVATE_KEY and is not shipped with the app.
+The matching private key stays off the public app. The mailer reads it
+from the GitHub Actions secret QNA_ADMIN_PRIVATE_KEY. The admin can also
+keep a local copy to open private posts in the board.
 """
 
 ADMIN_PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
