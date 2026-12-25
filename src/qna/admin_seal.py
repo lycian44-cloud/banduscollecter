@@ -10,8 +10,13 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from src.qna.admin_key import ADMIN_PUBLIC_KEY_PEM
 
 
+def admin_public_pem() -> str:
+    override = (os.getenv("QNA_ADMIN_PUBLIC_KEY") or "").strip()
+    return override or ADMIN_PUBLIC_KEY_PEM
+
+
 def _public_key(pem: str | None = None):
-    raw = (pem or ADMIN_PUBLIC_KEY_PEM).encode("utf-8")
+    raw = (pem or admin_public_pem()).encode("utf-8")
     return serialization.load_pem_public_key(raw)
 
 
